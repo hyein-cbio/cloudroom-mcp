@@ -85,6 +85,11 @@ test('lock files record diagnostics and scope locks by key and server URL', asyn
 
     await assert.rejects(locksA('thread:thr_one', () => assert.fail('Must not enter')), error =>
       error.code === 'operation_locked' && error.details.lock_path === lockPath && error.details.outcome_unknown === false);
+    // Equivalent loopback aliases on the same port must share the lock
+    for (const alias of ['http://localhost:39886', 'http://[::1]:39886']) {
+      const aliasLock = createLocks({ ...configA, serverUrl: alias });
+      await assert.rejects(aliasLock('thread:thr_one', () => assert.fail('Must not enter')), { code: 'operation_locked' });
+    }
     assert.equal(await locksA('thread:thr_two', () => 'other-key'), 'other-key');
     assert.equal(await locksB('thread:thr_one', () => 'other-server'), 'other-server');
   } finally {

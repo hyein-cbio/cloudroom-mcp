@@ -37,9 +37,10 @@ test('lock directories are trimmed before validation and use', () => {
 });
 
 test('relative lock directories are rejected after trimming', () => {
-  for (const value of ['locks', './locks', '../locks', '  locks  ']) {
+  for (const value of ['locks', './locks', '../locks', '  locks  ', '/tmp/bad\0lock']) {
     assert.throws(() => loadConfig({ CLOUDROOM_LOCK_DIR: value }), /CLOUDROOM_LOCK_DIR must be an absolute path/);
   }
+  assert.throws(() => loadConfig({ CLOUDROOM_CLI_PATH: '/usr/bin/room\0cli' }), /CLOUDROOM_CLI_PATH must be an absolute executable path/);
 });
 
 test('repository defaults and allowlist use canonical GitHub owner/repository identifiers only', () => {
@@ -128,6 +129,20 @@ test('timeout boundaries, allowlist deduplication and blank legacy vars are hand
     CLOUDROOM_ALLOWED_PROJECT_IDS: '',
   });
   assert.deepEqual([...deduped.allowedGithubRepos], ['owner/repo', 'owner/second']);
+
+  // Blank or whitespace-only optional env vars consistently fall back to defaults
+  const blankDefaults = loadConfig({
+    CLOUDROOM_CLI_PATH: '   ',
+    CLOUDROOM_SERVER_URL: '  ',
+    CLOUDROOM_TIMEOUT_MS: '  ',
+    CLOUDROOM_DEFAULT_PROVIDER: '',
+    CLOUDROOM_DEFAULT_MODEL: '  ',
+    CLOUDROOM_DEFAULT_REASONING_LEVEL: '\t',
+  });
+  assert.deepEqual(blankDefaults, loadConfig({}));
+  assert.equal(loadConfig({ CLOUDROOM_CLI_PATH: '  /usr/local/bin/room-cli  ' }).cliPath, '/usr/local/bin/room-cli');
+  assert.equal(loadConfig({ CLOUDROOM_SERVER_URL: '  http://localhost:39886  ' }).serverUrl, 'http://localhost:39886');
+  assert.equal(loadConfig({ CLOUDROOM_TIMEOUT_MS: ' 250 ' }).timeoutMs, 250);
 });
 
 test('checkExecutable verifies executable permissions and rejects missing or non-executable files', async t => {

@@ -5,10 +5,17 @@ import { GatewayError } from './cli.mjs';
 
 // An exclusive file also protects a thread when Pi and Devin spawn separate stdio servers.
 // Crash leftovers intentionally fail closed; never steal a potentially live controller's lock.
+function lockScope(serverUrl) {
+  const url = new URL(serverUrl);
+  const host = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ? 'loopback' : url.hostname;
+  return `${url.protocol}//${host}:${url.port || '80'}`;
+}
+
 export function createLocks(config) {
+  const scope = lockScope(config.serverUrl);
   return async function withLock(key, fn) {
     await mkdir(config.lockDir, { recursive: true, mode: 0o700 });
-    const hash = createHash('sha256').update(config.serverUrl + ':' + key).digest('hex');
+    const hash = createHash('sha256').update(scope + ':' + key).digest('hex');
     const path = join(config.lockDir, hash + '.lock');
     let file;
     try { file = await open(path, 'wx', 0o600); }
