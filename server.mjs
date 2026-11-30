@@ -35,7 +35,7 @@ async function main() {
         } catch (error) {
           const result = { error: {
             code: error instanceof GatewayError ? error.code : 'operation_failed',
-            message: error.message,
+            message: error instanceof Error ? error.message : String(error),
             ...(error instanceof GatewayError ? error.details : {}),
           } };
           return { isError: true, content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
@@ -44,8 +44,11 @@ async function main() {
     }
     return server;
   }, { onerror: error => console.error('[cloudroom-mcp]', error.message) });
+  let closing = false;
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
+      if (closing) return;
+      closing = true;
       handle.close().catch(error => { console.error('[cloudroom-mcp]', error.message); process.exitCode = 1; });
     });
   }

@@ -74,12 +74,15 @@ test('independent MCP controllers cannot register the same repository concurrent
   assert.equal((await running).requested_execution.project, 'proj_new');
 });
 
-test('an unallowlisted repository is rejected before metadata queries or HTTP writes', async t => {
+test('an unallowlisted repository is rejected before metadata queries, locks or HTTP writes', async t => {
   const cli = fakeCli();
+  const request_id = randomUUID();
   await assert.rejects(createService(await tempConfig(t), cli.run, {
+    withLock: () => assert.fail('Must not acquire lock for unallowlisted repository'),
     registerGithubRepo: () => assert.fail('No HTTP request allowed'),
-  }).call('thread_spawn', { request_id: randomUUID(), prompt: 'Hello', github_repo: 'outsider/repo' }),
-  { code: 'repository_not_allowed' });
+  }).call('thread_spawn', { request_id, prompt: 'Hello', github_repo: 'outsider/repo' }), error =>
+    error.code === 'repository_not_allowed' && error.details.phase === 'repository_resolution' &&
+    error.details.request_id === request_id);
   assert.equal(cli.calls.length, 0);
 });
 

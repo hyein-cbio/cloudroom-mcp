@@ -190,7 +190,12 @@ test('stop propagates process-unavailable rather than claiming success', async t
 test('cancelled operations and invalid input do not launch CLI commands', async t => {
   const cli = fakeCli();
   const service = createService(await tempConfig(t), cli.run);
-  await assert.rejects(service.call('thread_get', { thread_id: 'thr_test' }, AbortSignal.abort()));
+  await assert.rejects(service.call('thread_get', { thread_id: 'thr_test' }, AbortSignal.abort()), error =>
+    error.code === 'cancelled' && error.details.outcome_unknown === false);
+  const request_id = randomUUID();
+  await assert.rejects(service.call('thread_spawn', { prompt: 'hello', request_id },
+    AbortSignal.abort(new DOMException('timed out', 'TimeoutError'))), error =>
+    error.code === 'timeout' && error.details.outcome_unknown === false && error.details.request_id === request_id);
   await assert.rejects(service.call('thread_spawn', { prompt: 'hello', request_id: randomUUID(), machine: 'local' }));
   await assert.rejects(service.call('nonexistent_tool', {}), { code: 'unknown_tool' });
   assert.equal(cli.calls.length, 0);
@@ -216,6 +221,7 @@ test('spawn rejects malformed or mismatched thread creation payloads with outcom
   for (const badThread of [
     null,
     { id: 'bad_id', executionTarget: 'cloud', projectId: 'proj_test', providerId: 'pi' },
+    { id: 'thr_' + 'a'.repeat(125), executionTarget: 'cloud', projectId: 'proj_test', providerId: 'pi' },
     { id: 'thr_test', executionTarget: 'local', projectId: 'proj_test', providerId: 'pi' },
     { id: 'thr_test', executionTarget: 'cloud', projectId: 'proj_wrong', providerId: 'pi' },
     { id: 'thr_test', executionTarget: 'cloud', projectId: 'proj_test', providerId: 'codex' },
@@ -260,11 +266,30 @@ test('tell handles reasoning-only and model-only updates, error-state threads, a
 
 test('tell rejects unknown execution state, malformed delivery responses, and rethrows non-GatewayError', async t => {
   const config = await tempConfig(t);
-  for (const execution of [null, {}, { model: 123, reasoningLevel: 'high' }, { model: 'm', reasoningLevel: null }]) {
+  for (const execution of [null, {}, { model: 123, reasoningLevel: 'high' }, { model: 'm', reasoningLevel: 42 }, { model: 'm' }]) {
     const cli = fakeCli(info({ execution }));
     await assert.rejects(createService(config, cli.run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
       error.code === 'execution_unknown' && error.details.outcome_unknown === false);
   }
+  // A thread whose reasoningLevel is explicitly null can safely update to the requested reasoning_level
+  const nullReasoningCli = fakeCli(info({ execution: { model: 'openai/gpt-6.2-sol', reasoningLevel: null } }));
+  const updatedFromNull = await createService(config, nullReasoningCli.run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' });
+  assert.equal(updatedFromNull.settings_updated, true);
+  assert.equal(updatedFromNull.native_session_may_have_changed, false);
+
+  // Uncertain failure during thread update marks settings_updated as unknown and flags possible native session replacement
+  const updateTimeoutCli = fakeCli(info({
+    thread: { ...info().thread, providerId: 'acp-devin' },
+    execution: { model: 'other-model', reasoningLevel: 'high' },
+  }));
+  const failingUpdateRun = (args, opts) => args[1] === 'update'
+    ? Promise.reject(new GatewayError('timeout', 'update timed out', { outcome_unknown: true }))
+    : updateTimeoutCli.run(args, opts);
+  await assert.rejects(createService(config, failingUpdateRun).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
+    error.code === 'timeout' && error.details.phase === 'settings_update' &&
+    error.details.outcome_unknown === true && error.details.settings_updated === 'unknown' &&
+    error.details.native_session_may_have_changed === true);
+
   for (const badDelivery of [null, { ok: false, threadId: 'thr_test', delivery: 'sent' },
     { ok: true, threadId: 'thr_other', delivery: 'sent' }, { ok: true, threadId: 'thr_test', delivery: 'dropped' }]) {
     const cli = fakeCli();
@@ -314,6 +339,42 @@ test('get clips oversized output and errors, flags snapshot changes, and validat
   const emptyGot = await createService(config, emptyCli.run).call('thread_get', { thread_id: 'thr_test', after_seq: 42 });
   assert.equal(emptyGot.next_after_seq, 42);
   assert.equal(emptyGot.possibly_more_events, false);
+
+  // Large event_limit with few actual events uses actual returned count for per-event budget,
+  // and event requestId is type-checked and bounded.
+  const sparseCli = fakeCli();
+  sparseCli.setEvents([
+    { id: 'evt_big', seq: 1, type: 'message', createdAt: 1, data: { requestId: 'r'.repeat(500), text: 'a'.repeat(1_000) } },
+    { id: 'evt_bad_req', seq: 2, type: 'message', createdAt: 2, data: { requestId: { nested: true } } },
+  ]);
+  const sparseGot = await createService(config, sparseCli.run).call('thread_get', { thread_id: 'thr_test', event_limit: 100 });
+  assert.equal(sparseGot.events[0].data_truncated, false);
+  assert.equal(sparseGot.events[0].data.text.length, 1_000);
+  assert.equal(sparseGot.events[0].request_id.length, 256);
+  assert.equal(sparseGot.events[1].request_id, null);
+
+  // Concurrent archive during settings update blocks tell at settings_verification
+  let archiveShows = 0;
+  const archCli = fakeCli(info({ execution: { model: 'openai/gpt-6.2-sol', reasoningLevel: 'low' } }));
+  const archRun = async (args, opts) => {
+    const result = await archCli.run(args, opts);
+    if (args[0] === 'thread' && args[1] === 'show' && ++archiveShows === 2) result.thread.archivedAt = '2026-11-30T00:00:00Z';
+    return result;
+  };
+  await assert.rejects(createService(config, archRun).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
+    error.code === 'thread_not_writable' && error.details.phase === 'settings_verification' && error.details.settings_updated === true);
+  assert(!threadCalls(archCli).some(call => call.args[1] === 'tell'));
+
+  // Snapshot change is detected even when updatedAt/status stay identical (e.g. queuedMessageCount changes)
+  let qShows = 0;
+  const qCli = fakeCli();
+  const qRun = async (args, opts) => {
+    const result = await qCli.run(args, opts);
+    if (args[0] === 'thread' && args[1] === 'show' && ++qShows === 2) result.queuedMessageCount = 1;
+    return result;
+  };
+  const qGot = await createService(config, qRun).call('thread_get', { thread_id: 'thr_test' });
+  assert.equal(qGot.snapshot_changed, true);
 
   // Malformed output payloads
   for (const badOutput of [null, {}, { output: 'ok' }, { error: null }, { output: 123, error: null }]) {

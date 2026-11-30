@@ -49,5 +49,5 @@ export function createProjects(config, run, withLock, registerGithubRepo) {
     });
   }
 
-  return { resolve, verify };
+  return { allowed, resolve, verify };
 }

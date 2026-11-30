@@ -1,6 +1,6 @@
-import { GatewayError } from './cli.mjs';
+import { GatewayError, safeSlice } from './cli.mjs';
 import { createLocks } from './locks.mjs';
-import { schemas } from './schemas.mjs';
+import { schemas, threadId } from './schemas.mjs';
 import { createGithubRegistration } from './github.mjs';
 import { createProjects } from './projects.mjs';
 
@@ -11,11 +11,13 @@ function record(value) {
 function clip(text, limit) {
   if (text === null || text === undefined) return { text: null, truncated: false };
   if (typeof text !== 'string') throw new GatewayError('invalid_cli_response', 'Expected a string from room-cli');
-  return { text: text.slice(0, limit), truncated: text.length > limit, original_chars: text.length };
+  const sliced = safeSlice(text, limit);
+  return { text: sliced, truncated: sliced.length < text.length, original_chars: text.length };
 }
 
 function eventPage(value, afterSeq, limit) {
   if (!Array.isArray(value) || value.length > limit) throw new GatewayError('invalid_cli_response', 'Expected a bounded event array');
+  const perEvent = Math.min(4_000, Math.floor(24_000 / Math.max(1, value.length)));
   let cursor = afterSeq;
   return value.map(event => {
     if (!record(event) || !Number.isSafeInteger(event.seq) || event.seq <= cursor) {
@@ -23,10 +25,10 @@ function eventPage(value, afterSeq, limit) {
     }
     cursor = event.seq;
     const serialized = JSON.stringify(event.data ?? null);
-    const data = clip(serialized, Math.min(4_000, Math.floor(24_000 / limit)));
+    const data = clip(serialized, perEvent);
     return {
       id: event.id, seq: event.seq, type: event.type, created_at: event.createdAt,
-      request_id: event.data?.requestId ?? null,
+      request_id: typeof event.data?.requestId === 'string' ? safeSlice(event.data.requestId, 256) : null,
       data: data.truncated ? null : event.data ?? null,
       ...(data.truncated ? { data_preview: data.text } : {}),
       data_truncated: data.truncated,
@@ -60,6 +62,13 @@ export function createService(config, run, { withLock = createLocks(config), reg
     if (repo === null && input.base_branch !== undefined) {
       throw new GatewayError('branch_not_applicable', 'Personal has no repository; omit base_branch', { outcome_unknown: false });
     }
+    if (repo !== null) {
+      try { projects.allowed(repo); }
+      catch (error) {
+        if (error instanceof GatewayError) error.details = { ...error.details, phase: 'repository_resolution' };
+        throw error;
+      }
+    }
     const baseBranch = repo === null ? null : input.base_branch ?? config.defaults.base_branch;
     return withLock('spawn:' + input.request_id, async () => {
       let resolved;
@@ -75,7 +84,7 @@ export function createService(config, run, { withLock = createLocks(config), reg
         // One argv entry, same as --prompt=: a title such as --machine=local stays a value.
         if (input.title) args.push('--title=' + input.title);
         const thread = await run(args, { signal, mutating: true });
-        if (!record(thread) || !/^thr_[A-Za-z0-9_-]+$/.test(thread.id ?? '') ||
+        if (!record(thread) || !threadId.safeParse(thread.id).success ||
             thread.executionTarget !== 'cloud' || thread.projectId !== resolved.projectId || thread.providerId !== selected.provider) {
           throw new GatewayError('invalid_cli_response', 'Creation returned an unexpected thread; do not create another blindly',
             { outcome_unknown: true, returned_thread_id: thread?.id ?? null });
@@ -104,7 +113,7 @@ export function createService(config, run, { withLock = createLocks(config), reg
       writable(info);
       const selected = execution(input);
       if (!record(info.execution) || typeof info.execution.model !== 'string' ||
-          typeof info.execution.reasoningLevel !== 'string') {
+          (info.execution.reasoningLevel !== null && typeof info.execution.reasoningLevel !== 'string')) {
         throw new GatewayError('execution_unknown', 'Cannot safely compare the current execution settings', { outcome_unknown: false });
       }
       const providerChanged = info.thread.providerId !== selected.provider;
@@ -118,6 +127,7 @@ export function createService(config, run, { withLock = createLocks(config), reg
           { outcome_unknown: false, requested_execution: selected });
       }
       let settingsUpdated = false;
+      let latestInfo = info;
       let phase = 'settings_preflight';
       try {
         if (changing) {
@@ -136,10 +146,12 @@ export function createService(config, run, { withLock = createLocks(config), reg
           settingsUpdated = true;
           phase = 'settings_verification';
           const updated = await inspect(input.thread_id, signal);
+          writable(updated);
           if (updated.thread.providerId !== selected.provider || updated.execution?.model !== selected.model ||
               updated.execution?.reasoningLevel !== selected.reasoning_level) {
             throw new GatewayError('settings_mismatch', 'Cloudroom has not confirmed the requested execution settings; message was not sent', { outcome_unknown: false });
           }
+          latestInfo = updated;
         }
         phase = 'message_submission';
         // -- ends option parsing: even a prompt beginning "--help" is message text.
@@ -151,7 +163,7 @@ export function createService(config, run, { withLock = createLocks(config), reg
           throw new GatewayError('invalid_cli_response', 'Unknown submission result; inspect the queue/history before retrying', { outcome_unknown: true });
         }
         return {
-          thread_id: input.thread_id, github_repo: info.github_repo, delivery, requested_execution: selected,
+          thread_id: input.thread_id, github_repo: latestInfo.github_repo, delivery, requested_execution: selected,
           settings_updated: settingsUpdated,
           native_session_may_have_changed: settingsUpdated && (providerChanged || modelChanged),
           completion_verified: false,
@@ -159,8 +171,12 @@ export function createService(config, run, { withLock = createLocks(config), reg
         };
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
-        error.details = { ...error.details, phase, settings_updated: settingsUpdated,
-          native_session_may_have_changed: settingsUpdated && (providerChanged || modelChanged) };
+        const uncertainUpdate = phase === 'settings_update' && error.details.outcome_unknown === true;
+        error.details = {
+          ...error.details, phase,
+          settings_updated: uncertainUpdate ? 'unknown' : settingsUpdated,
+          native_session_may_have_changed: (settingsUpdated || uncertainUpdate) && (providerChanged || modelChanged),
+        };
         throw error;
       }
     });
@@ -185,7 +201,13 @@ export function createService(config, run, { withLock = createLocks(config), reg
       last_error: clip(final.lastError, 8_000),
       events, next_after_seq: events.at(-1)?.seq ?? afterSeq,
       possibly_more_events: events.length === limit,
-      snapshot_changed: info.thread.updatedAt !== final.thread.updatedAt || info.thread.status !== final.thread.status,
+      snapshot_changed: info.thread.updatedAt !== final.thread.updatedAt ||
+        info.thread.status !== final.thread.status ||
+        info.queuedMessageCount !== final.queuedMessageCount ||
+        info.thread.providerId !== final.thread.providerId ||
+        info.execution?.model !== final.execution?.model ||
+        info.execution?.reasoningLevel !== final.execution?.reasoningLevel ||
+        info.lastError !== final.lastError,
       completion_verified: false,
       note: 'Non-atomic observations. Output is the latest available, not necessarily the turn you just submitted. Correlate event request IDs and terminal events; never infer success from idle alone.',
     };
@@ -208,9 +230,14 @@ export function createService(config, run, { withLock = createLocks(config), reg
     async call(name, input, clientSignal) {
       if (!Object.hasOwn(handlers, name)) throw new GatewayError('unknown_tool', 'Unknown tool');
       const parsed = schemas[name].parse(input);
+      if (clientSignal?.aborted) {
+        const timedOut = clientSignal.reason?.name === 'TimeoutError';
+        throw new GatewayError(timedOut ? 'timeout' : 'cancelled',
+          timedOut ? 'Request timed out before execution' : 'Request cancelled before execution',
+          { outcome_unknown: false, ...(name === 'thread_spawn' ? { request_id: parsed.request_id } : {}) });
+      }
       const deadline = AbortSignal.timeout(config.timeoutMs);
       const signal = clientSignal ? AbortSignal.any([deadline, clientSignal]) : deadline;
-      signal.throwIfAborted();
       try {
         return await handlers[name](parsed, signal);
       } catch (error) {
