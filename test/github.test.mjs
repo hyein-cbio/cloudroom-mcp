@@ -8,13 +8,19 @@ test('stored GitHub remotes are normalized without treating arbitrary URLs or pa
   for (const value of [
     'https://github.com/Owner/Test.git', 'https://github.com/Owner/Test.GIT',
     'https://github.com/owner/test', 'https://github.com/Owner/Test/',
-    'git@github.com:owner/test.git', 'GIT@GITHUB.COM:Owner/Test.GIT', 'git@github.com:Owner/Test',
+    '  https://github.com/Owner/Test.git  ',
+    'git@github.com:owner/test.git', 'GIT@GITHUB.COM:Owner/Test.GIT',
+    'git@github.com:Owner/Test', 'git@github.com:Owner/Test/',
+    'ssh://git@github.com/Owner/Test.git', 'ssh://git@github.com/Owner/Test/',
+    'ssh://git@github.com:22/Owner/Test.git',
   ]) {
     assert.equal(repositoryFromRemote(value), 'owner/test', value);
   }
   for (const value of [null, undefined, 123, {}, '', '/local/repo', 'https://evil.test/owner/test.git',
     'https://github.com.evil.test/owner/test.git', 'https://github.com/owner/test.git?token=secret',
     'https://github.com/owner/test#main', 'https://user:secret@github.com/owner/test.git',
+    'ssh://other@github.com/owner/test.git', 'ssh://git:pass@github.com/owner/test.git',
+    'ssh://git@github.com:2222/owner/test.git',
     'https://github.com:8443/owner/test.git', 'http://github.com/owner/test', 'https://github.com/owner/test/tree/main']) {
     assert.equal(repositoryFromRemote(value), null, String(value));
   }
@@ -131,7 +137,12 @@ test('registration cancellation and deadlines do not cause hidden retries', asyn
     });
   });
   await assert.rejects(register('owner/test', { signal: AbortSignal.abort() }), error =>
-    error.code === 'cancelled' && error.details.outcome_unknown === false);
+    error.code === 'cancelled' && error.details.outcome_unknown === false &&
+    error.details.phase === 'repository_registration' && error.details.github_repo === 'owner/test' &&
+    error.details.guidance === undefined);
+  await assert.rejects(register('owner/test', { signal: AbortSignal.abort(new DOMException('timed out', 'TimeoutError')) }), error =>
+    error.code === 'timeout' && error.details.outcome_unknown === false &&
+    error.details.phase === 'repository_registration' && error.details.github_repo === 'owner/test');
   assert.equal(calls, 0);
   await assert.rejects(register('owner/test'), error =>
     error.code === 'timeout' && error.details.outcome_unknown === true);

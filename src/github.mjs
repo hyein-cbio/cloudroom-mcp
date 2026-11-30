@@ -1,4 +1,4 @@
-import { GatewayError } from './cli.mjs';
+import { GatewayError, safeSlice } from './cli.mjs';
 import { githubRepo, projectId, PERSONAL_PROJECT_ID } from './schemas.mjs';
 
 // This is an internal Cloudroom app endpoint, not a GitHub API or a room-cli command.
@@ -6,14 +6,17 @@ export const GITHUB_REGISTRATION_PATH = '/api/v1/cloudroom/account/repo-suggesti
 
 export function repositoryFromRemote(remote) {
   if (typeof remote !== 'string') return null;
+  const trimmed = remote.trim();
   let slug;
-  const ssh = /^git@github\.com:(.+)$/i.exec(remote);
-  if (ssh) slug = ssh[1];
+  const ssh = /^git@github\.com:(.+)$/i.exec(trimmed);
+  if (ssh) slug = ssh[1].replace(/\/$/, '');
   else {
     let url;
-    try { url = new URL(remote); } catch { return null; }
-    if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port ||
-        url.username || url.password || url.search || url.hash) return null;
+    try { url = new URL(trimmed); } catch { return null; }
+    const isHttps = url.protocol === 'https:' && !url.username && !url.password && !url.port;
+    const isSsh = url.protocol === 'ssh:' && url.username === 'git' && !url.password && (!url.port || url.port === '22');
+    if ((!isHttps && !isSsh) || url.hostname !== 'github.com' ||
+        url.search || url.hash) return null;
     slug = url.pathname.slice(1).replace(/\/$/, '');
   }
   const parsed = githubRepo.safeParse(slug.replace(/\.git$/i, ''));
@@ -43,10 +46,16 @@ async function boundedBody(response) {
 export function createGithubRegistration(config, fetchImpl = globalThis.fetch) {
   return async function register(repo, { signal } = {}) {
     repo = githubRepo.parse(repo);
-    if (signal?.aborted) throw new GatewayError('cancelled', 'Cancelled before GitHub project registration', { outcome_unknown: false });
-    const deadline = AbortSignal.timeout(config.timeoutMs);
-    const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    let requestSignal = signal;
     try {
+      if (signal?.aborted) {
+        const timedOut = signal.reason?.name === 'TimeoutError';
+        throw new GatewayError(timedOut ? 'timeout' : 'cancelled',
+          timedOut ? 'Timed out before GitHub project registration' : 'Cancelled before GitHub project registration',
+          { outcome_unknown: false });
+      }
+      const deadline = AbortSignal.timeout(config.timeoutMs);
+      requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
       const response = await fetchImpl(config.serverUrl + GITHUB_REGISTRATION_PATH, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ repo }), signal: requestSignal, redirect: 'error', credentials: 'omit',
@@ -64,7 +73,7 @@ export function createGithubRegistration(config, fetchImpl = globalThis.fetch) {
       }
       if (!response.ok) {
         throw new GatewayError('github_registration_failed',
-          'Cloudroom GitHub registration returned HTTP ' + response.status + ': ' + body.slice(0, 2_000),
+          'Cloudroom GitHub registration returned HTTP ' + response.status + ': ' + safeSlice(body, 2_000),
           { http_status: response.status, outcome_unknown: true });
       }
       let data;
@@ -78,8 +87,12 @@ export function createGithubRegistration(config, fetchImpl = globalThis.fetch) {
       const failure = error instanceof GatewayError ? error : new GatewayError(
         requestSignal.aborted ? (requestSignal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled') : 'github_registration_failed',
         'Cloudroom GitHub registration failed: ' + error.message, { outcome_unknown: true });
-      failure.details = { ...failure.details, phase: 'repository_registration', github_repo: repo,
-        guidance: failure.details.guidance ?? 'No automatic retry. Inspect Cloudroom projects before resubmitting an uncertain registration. No local checkout fallback.' };
+      failure.details = {
+        ...failure.details, phase: 'repository_registration', github_repo: repo,
+        ...(failure.details.outcome_unknown === false ? {} : {
+          guidance: failure.details.guidance ?? 'No automatic retry. Inspect Cloudroom projects before resubmitting an uncertain registration. No local checkout fallback.',
+        }),
+      };
       throw failure;
     }
   };
