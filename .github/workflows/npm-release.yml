@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   verify:
-    name: Registry 0.1.1 / Node ${{ matrix.node }} / npm ${{ matrix.npm }} / ${{ matrix.os }}
+    name: Registry 0.1.2 / Node ${{ matrix.node }} / npm ${{ matrix.npm }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:

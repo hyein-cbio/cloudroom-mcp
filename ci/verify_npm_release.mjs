@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
-const version = '0.1.1';
+const version = '0.1.2';
 const spec = 'cloudroom-mcp@' + version;
 const registry = 'https://registry.npmjs.org/';
 const stage = await mkdtemp(join(tmpdir(), 'cloudroom-npm-release-'));
@@ -19,7 +19,7 @@ await mkdir(output, { recursive: true });
 const report = {
   package: spec, checkedAt: new Date().toISOString(), node: process.version,
   sourceCommit: process.env.GITHUB_SHA || null,
-  releaseCommit: '5415e24947429ccb77138bdb8f01a08387ed7fd6',
+  releaseCommit: 'ce4621c295383106d8c1b14ea3aecd19801ca8cb',
   authentication: 'none; executable sentinel only; no tools/call requests',
   checks: [], liveCloudroom: 'NOT RUN: Cloudroom/provider authentication and live operations excluded',
 };
@@ -129,7 +129,7 @@ try {
   report.npxProtocol = await handshake('npx', ['--yes', spec], npxCwd, {
     ...env, ...extraEnv, npm_config_cache: join(stage, 'npx-cache'), npm_config_loglevel: 'error',
   }, version);
-  pass('documented npx --yes cloudroom-mcp@0.1.1 initializes from a cold cache with normal lifecycle behavior');
+  pass('documented npx --yes cloudroom-mcp@0.1.2 initializes from a cold cache with normal lifecycle behavior');
   await assert.rejects(readFile(marker), { code: 'ENOENT' });
   pass('sentinel never executed; no Cloudroom CLI calls, credentials, registration or remote threads');
   report.status = 'passed';
