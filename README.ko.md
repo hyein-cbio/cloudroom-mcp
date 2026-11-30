@@ -2,7 +2,7 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-**버전 0.1.1.** [npm](https://www.npmjs.com/package/cloudroom-mcp)과 [GitHub Releases](https://github.com/hyein-cbio/cloudroom-mcp/releases)로 배포합니다. 변경 사항은 [CHANGELOG.md](CHANGELOG.md)를 참고하세요.
+**버전 0.1.2.** [npm](https://www.npmjs.com/package/cloudroom-mcp)과 [GitHub Releases](https://github.com/hyein-cbio/cloudroom-mcp/releases)로 배포합니다. 변경 사항은 [CHANGELOG.md](CHANGELOG.md)를 참고하세요.
 
 [MIT 라이선스](LICENSE)로 배포합니다.
 
@@ -127,7 +127,7 @@ room-cli provider list --machine cloud --json
 room-cli provider models pi --machine cloud --json
 ```
 
-> **기본 모델 사용 가능 여부 참고:** 현재 소스의 기본값은 `pi` / `openai/gpt-6.2-sol` / `high`이며, **모든 계정에서 이 모델을 사용할 수 있는 것은 아닙니다.** 또한 아래에 고정한 npm 릴리스(`0.1.1`)는 Pi 기본값 변경 이전 버전입니다. 본인 계정에 맞는 provider와 모델을 쓰려면 3단계에서 `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, `CLOUDROOM_DEFAULT_REASONING_LEVEL`을 함께 지정하세요.
+> **기본 모델 사용 가능 여부 참고:** 버전 `0.1.2`의 기본값은 `pi` / `openai/gpt-6.2-sol` / `high`이며, **모든 계정에서 이 모델을 사용할 수 있는 것은 아닙니다.** 본인 계정에 맞는 provider와 모델을 쓰려면 3단계에서 `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, `CLOUDROOM_DEFAULT_REASONING_LEVEL`을 함께 지정하세요.
 
 #### 2-3. GitHub 연결 (선택 — 저장소 프로젝트 전용)
 
@@ -153,7 +153,7 @@ Cloud 작업 공간에는 원격에 push된 커밋만 보이며 로컬 미커밋
 Personal만 사용하려면:
 
 ```bash
-pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.1
+pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.2
 pi mcp list
 ```
 
@@ -162,7 +162,7 @@ Personal을 기본값으로 유지하면서 특정 GitHub 저장소를 허용하
 ```bash
 pi mcp add room --exposure direct \
   --env CLOUDROOM_ALLOWED_GITHUB_REPOS=owner/repository \
-  -- npx --yes cloudroom-mcp@0.1.1
+  -- npx --yes cloudroom-mcp@0.1.2
 pi mcp list
 ```
 
@@ -191,7 +191,7 @@ Pi 참고 사항:
   "mcpServers": {
     "room": {
       "command": "npx",
-      "args": ["--yes", "cloudroom-mcp@0.1.1"]
+      "args": ["--yes", "cloudroom-mcp@0.1.2"]
     }
   }
 }
@@ -204,7 +204,7 @@ GitHub 저장소를 허용하거나 기본 provider/모델을 지정하려면 `r
   "mcpServers": {
     "room": {
       "command": "npx",
-      "args": ["--yes", "cloudroom-mcp@0.1.1"],
+      "args": ["--yes", "cloudroom-mcp@0.1.2"],
       "env": {
         "CLOUDROOM_ALLOWED_GITHUB_REPOS": "owner/repository",
         "CLOUDROOM_DEFAULT_PROVIDER": "pi",
@@ -264,7 +264,7 @@ npm ci
 }
 ```
 
-- Pi에서 소스 checkout 방식을 쓰려면 `npx --yes cloudroom-mcp@0.1.1` 대신 `node /absolute/path/to/cloudroom-mcp/server.mjs`를 지정하세요(`.env` 파일 사용 시 `node`와 `server.mjs` 사이에 `--env-file=/absolute/path/to/cloudroom-mcp/.env` 추가).
+- Pi에서 소스 checkout 방식을 쓰려면 `npx --yes cloudroom-mcp@0.1.2` 대신 `node /absolute/path/to/cloudroom-mcp/server.mjs`를 지정하세요(`.env` 파일 사용 시 `node`와 `server.mjs` 사이에 `--env-file=/absolute/path/to/cloudroom-mcp/.env` 추가).
 - `node server.mjs`나 `npm start`는 `.env`를 자동으로 읽지 않습니다. `--env-file`을 넘기거나 프로세스 환경 변수로 전달해야 합니다.
 - GUI 클라이언트가 `node`를 찾지 못하면 `node` 실행 파일의 절대 경로를 사용하세요.
 
@@ -284,7 +284,7 @@ npm ci
    클라이언트에서 연결이 안 될 때는 터미널에서 직접 실행해 시작 오류를 확인할 수 있습니다:
 
    ```bash
-   npx --yes cloudroom-mcp@0.1.1
+   npx --yes cloudroom-mcp@0.1.2
    ```
 
    *(소스 실행 시 `node --env-file=.env server.mjs`)*
@@ -299,7 +299,7 @@ npm ci
 - GitHub 작업에는 Cloudroom의 GitHub 접근 권한도 필요합니다. push된 원격 소스만 사용할 수 있고 로컬 미커밋 파일은 전달되지 않습니다.
 - **v142의 알려진 제한:** 아직 없는 GitHub 프로젝트의 자동 등록이 `caller_proof_required`로 거부될 수 있습니다. 이 어댑터는 caller proof를 위조하지 않습니다. 사용자가 신뢰하는 Cloudroom 앱에서 저장소를 먼저 등록하고 프로젝트를 확인한 뒤 같은 spawn UUID·입력으로 다시 요청하세요. 일치하는 기존 프로젝트는 등록 API를 쓰지 않으며 Personal에도 필요 없습니다.
 - GitHub 등록은 변경 가능한 내부 API를 사용하므로 Cloudroom 업데이트 후 호환성을 다시 확인하세요. 신뢰하지 않는 로컬 제어 서버에는 연결하지 마세요.
-- 현재 소스의 기본값은 Pi / OpenAI GPT-6.2 Sol / `high`입니다. **모든 계정에서 이 모델을 사용할 수 있는 것은 아닙니다.** 계정에 맞게 `CLOUDROOM_DEFAULT_PROVIDER`·`CLOUDROOM_DEFAULT_MODEL`·`CLOUDROOM_DEFAULT_REASONING_LEVEL`을 함께 설정하세요. 위에 고정한 npm 버전(`0.1.1`)은 이 변경 전 릴리스이므로, 해당 버전에서 Pi 프리셋을 쓰려면 환경 변수 세 개를 명시하세요.
+- 버전 `0.1.2`의 기본값은 Pi / OpenAI GPT-6.2 Sol / `high`입니다. **모든 계정에서 이 모델을 사용할 수 있는 것은 아닙니다.** 계정에 맞게 `CLOUDROOM_DEFAULT_PROVIDER`·`CLOUDROOM_DEFAULT_MODEL`·`CLOUDROOM_DEFAULT_REASONING_LEVEL`을 함께 설정하세요.
 
 ## 기본값과 옵션
 

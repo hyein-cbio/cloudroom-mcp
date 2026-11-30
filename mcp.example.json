@@ -2,7 +2,7 @@
   "mcpServers": {
     "room": {
       "command": "npx",
-      "args": ["--yes", "cloudroom-mcp@0.1.1"],
+      "args": ["--yes", "cloudroom-mcp@0.1.2"],
       "description": "Cloud-only Cloudroom agent execution: spawn, tell, get, stop.",
       "exposure": "direct",
       "timeout": 60

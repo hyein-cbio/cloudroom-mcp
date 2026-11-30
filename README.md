@@ -2,7 +2,7 @@
 
 [English](README.md) | [한국어](README.ko.md)
 
-**Version 0.1.1.** Available on [npm](https://www.npmjs.com/package/cloudroom-mcp) and [GitHub Releases](https://github.com/hyein-cbio/cloudroom-mcp/releases). See [CHANGELOG.md](CHANGELOG.md).
+**Version 0.1.2.** Available on [npm](https://www.npmjs.com/package/cloudroom-mcp) and [GitHub Releases](https://github.com/hyein-cbio/cloudroom-mcp/releases). See [CHANGELOG.md](CHANGELOG.md).
 
 Licensed under the [MIT License](LICENSE).
 
@@ -127,7 +127,7 @@ room-cli provider list --machine cloud --json
 room-cli provider models pi --machine cloud --json
 ```
 
-> **Note on default model availability:** The current source defaults to `pi` / `openai/gpt-6.2-sol` / `high`, which is **not available on every account**. Also, the pinned npm release (`0.1.1`) predates the switch to the Pi default. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together in Step 3 to match a provider and model available on your account.
+> **Note on default model availability:** Version `0.1.2` defaults to `pi` / `openai/gpt-6.2-sol` / `high`, which is **not available on every account**. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together in Step 3 to match a provider and model available on your account.
 
 #### 2c. Connect GitHub (optional — repository projects only)
 
@@ -153,7 +153,7 @@ This is an external MCP server, not a Pi extension/package—`pi install` is not
 For Personal-only use:
 
 ```bash
-pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.1
+pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.2
 pi mcp list
 ```
 
@@ -162,7 +162,7 @@ To allow specific GitHub repositories while keeping Personal as the default, pas
 ```bash
 pi mcp add room --exposure direct \
   --env CLOUDROOM_ALLOWED_GITHUB_REPOS=owner/repository \
-  -- npx --yes cloudroom-mcp@0.1.1
+  -- npx --yes cloudroom-mcp@0.1.2
 pi mcp list
 ```
 
@@ -191,7 +191,7 @@ For clients using the `mcpServers` JSON format (for example Claude Desktop, Curs
   "mcpServers": {
     "room": {
       "command": "npx",
-      "args": ["--yes", "cloudroom-mcp@0.1.1"]
+      "args": ["--yes", "cloudroom-mcp@0.1.2"]
     }
   }
 }
@@ -204,7 +204,7 @@ To allow GitHub repositories or customize defaults, add an `env` object to the `
   "mcpServers": {
     "room": {
       "command": "npx",
-      "args": ["--yes", "cloudroom-mcp@0.1.1"],
+      "args": ["--yes", "cloudroom-mcp@0.1.2"],
       "env": {
         "CLOUDROOM_ALLOWED_GITHUB_REPOS": "owner/repository",
         "CLOUDROOM_DEFAULT_PROVIDER": "pi",
@@ -264,7 +264,7 @@ To use a `.env` file instead of an inline `env` object, copy `.env.example` to `
 }
 ```
 
-- In Pi, replace `npx --yes cloudroom-mcp@0.1.1` with `node /absolute/path/to/cloudroom-mcp/server.mjs` (optionally placing `--env-file=/absolute/path/to/cloudroom-mcp/.env` between `node` and `server.mjs`).
+- In Pi, replace `npx --yes cloudroom-mcp@0.1.2` with `node /absolute/path/to/cloudroom-mcp/server.mjs` (optionally placing `--env-file=/absolute/path/to/cloudroom-mcp/.env` between `node` and `server.mjs`).
 - `.env` is **not** loaded automatically by `node server.mjs` or `npm start`—you must pass `--env-file` or supply variables through the process environment.
 - If a GUI client cannot find `node` on `PATH`, use the absolute path to `node`.
 
@@ -284,7 +284,7 @@ To use a `.env` file instead of an inline `env` object, copy `.env.example` to `
    If your client fails to connect, run the server directly in a terminal to see startup diagnostics:
 
    ```bash
-   npx --yes cloudroom-mcp@0.1.1
+   npx --yes cloudroom-mcp@0.1.2
    ```
 
    *(Or `node --env-file=.env server.mjs` when running from source.)*
@@ -299,7 +299,7 @@ To use a `.env` file instead of an inline `env` object, copy `.env.example` to `
 - GitHub-backed tasks additionally need Cloudroom GitHub access. Only pushed remote content is available, not uncommitted local files.
 - **Known v142 limitation:** automatic registration of a missing GitHub project may be refused with `caller_proof_required`. This adapter does not forge caller proof. Register the repository yourself in the trusted Cloudroom app first, then retry with the same spawn UUID and inputs after inspecting projects. Existing matching projects avoid the registration endpoint; Personal does not need it.
 - The GitHub registration endpoint is internal and may change; recheck compatibility when updating Cloudroom. Do not use this adapter with an untrusted local control server.
-- The current source defaults to Pi / OpenAI GPT-6.2 Sol / `high`. This model is **not available on every account**. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together for your account. The pinned npm release (`0.1.1`) predates this change; set those variables explicitly to use the Pi preset with that release.
+- Version `0.1.2` defaults to Pi / OpenAI GPT-6.2 Sol / `high`. This model is **not available on every account**. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together for your account.
 
 ## Defaults and options
 

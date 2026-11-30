@@ -1,8 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-11-30
 
-- Default Cloud execution to the Pi harness with `openai/gpt-6.2-sol` at `high` reasoning for both spawn and tell.
+### Changed
+
+- Default Cloud execution to the Pi harness (`pi`) with `openai/gpt-6.2-sol` at `high` reasoning for both `thread_spawn` and `thread_tell`.
+- Normalize loopback host aliases (`127.0.0.1`, `localhost`, `[::1]`) on the same port to a shared cross-process lock scope.
+- Treat blank/whitespace-only optional `CLOUDROOM_*` environment variables consistently as unset defaults, and reject NUL bytes in `CLOUDROOM_CLI_PATH` and `CLOUDROOM_LOCK_DIR`.
+- Scale per-event `thread_get` data budgets by actual returned event count instead of requested `event_limit`, and bound/validate `event.data.requestId`.
+- Expand `thread_get` `snapshot_changed` detection to cover queue count, provider/model/reasoning, and `lastError` changes.
+
+### Fixed
+
+- Settle failed `room-cli` spawns immediately on `error` when no process launched, classify pre-aborted `TimeoutError` signals as `timeout`, and avoid splitting UTF-16 surrogate pairs when truncating output/errors.
+- Recognize `ssh://git@github.com[:22]/owner/repo[.git]` and trailing-slash SSH remotes in `repositoryFromRemote`, and classify pre-aborted registration failures with `phase` and `github_repo` before allocating a deadline timer.
+- Report `settings_updated: "unknown"` and `native_session_may_have_changed` accurately when `thread update` fails with `outcome_unknown: true`, allow `execution.reasoningLevel === null` to update cleanly, re-check `writable()` after settings updates, validate spawned `thread.id` against `threadId` max length, reject unallowlisted repositories before taking spawn locks, and return structured `GatewayError` on pre-aborted tool calls.
+- Guard non-`Error` message extraction and duplicate `SIGINT`/`SIGTERM` shutdown calls in `server.mjs`, and avoid masking primary errors in CI `handshake()` cleanup.
+
+### Documentation & Testing
+
+- Reorganize English and Korean READMEs around a 4-step onboarding flow covering `room-cli` installation (bundled inside the Cloudroom desktop app), Cloud/provider/GitHub authentication, MCP client activation, environment variable reference, and troubleshooting.
+- Expand the automated test suite to 91 tests covering CLI process lifecycle, config/schema boundaries, lock scoping, GitHub remote normalization, service edge cases, and stdio MCP annotations/startup failures.
 
 ## 0.1.1 — 2026-11-06
 
