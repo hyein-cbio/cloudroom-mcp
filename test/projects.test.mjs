@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createService } from '../src/service.mjs';
 import { createGithubRegistration } from '../src/github.mjs';
+import { createProjects } from '../src/projects.mjs';
 import { GatewayError } from '../src/cli.mjs';
 import { fakeCli, info, project, tempConfig, threadCalls } from './helpers.mjs';
 
@@ -143,4 +144,35 @@ test('get/tell/stop validate current GitHub remote, never a project name or reme
       assert.deepEqual(threadCalls(cli).map(call => call.args[1]), ['show']);
     }
   }
+});
+
+test('project resolution and verification fail closed on malformed CLI metadata and mismatched IDs', async t => {
+  const config = await tempConfig(t);
+  const cli = fakeCli();
+  const projects = createProjects(config, cli.run, (_key, fn) => fn(), () => assert.fail('Must not register'));
+
+  await assert.rejects(projects.verify('proj_personal', undefined, 'owner/test'), error =>
+    error.code === 'repository_mismatch' && error.details.outcome_unknown === false);
+  await assert.rejects(projects.verify('bad_project_id', undefined), { code: 'invalid_cli_response' });
+
+  const wrongIdProjects = createProjects(config, async () => ({ id: 'proj_different', gitRemoteUrl: 'https://github.com/owner/test.git' }),
+    (_key, fn) => fn(), () => assert.fail('Must not register'));
+  await assert.rejects(wrongIdProjects.verify('proj_test', undefined, 'owner/test'), { code: 'invalid_cli_response' });
+
+  const nullShowProjects = createProjects(config, async () => null, (_key, fn) => fn(), () => assert.fail('Must not register'));
+  await assert.rejects(nullShowProjects.verify('proj_test', undefined, 'owner/test'), { code: 'invalid_cli_response' });
+
+  const nonArrayList = createProjects(config, async () => ({ projects: [] }), (_key, fn) => fn(), () => assert.fail('Must not register'));
+  await assert.rejects(nonArrayList.resolve('owner/test'), { code: 'invalid_cli_response' });
+
+  let calls = 0;
+  const mismatchedExisting = createProjects(config, async args => {
+    calls++;
+    if (args[1] === 'list') return [project('proj_test', 'owner/test')];
+    return project('proj_test', 'outsider/changed');
+  }, (_key, fn) => fn(), () => assert.fail('Must not register'));
+  await assert.rejects(mismatchedExisting.resolve('owner/test'), error =>
+    error.code === 'repository_mismatch' && error.details.repository_registration_used === false &&
+    error.details.returned_project_id === 'proj_test');
+  assert.equal(calls, 2);
 });

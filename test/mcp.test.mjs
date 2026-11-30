@@ -159,3 +159,64 @@ test('legacy 2025 MCP handshake works for existing Pi/Devin clients', { timeout:
   child.stdin.end();
   assert.equal(await exited, 0);
 });
+
+test('stdio MCP exposes expected tool annotations, server instructions, and handles caller_proof_required', { timeout: 15_000 }, async t => {
+  const env = await environment(t);
+  env.CLOUDROOM_GITHUB_REPO = 'owner/gated';
+  const initial = JSON.parse(await readFile(env.FAKE_ROOM_STATE, 'utf8'));
+  initial.projects = [];
+  await writeFile(env.FAKE_ROOM_STATE, JSON.stringify(initial));
+  let registrations = 0;
+  const server = createServer((req, res) => {
+    registrations++;
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 'caller_proof_required' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  env.CLOUDROOM_SERVER_URL = 'http://127.0.0.1:' + server.address().port;
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'server.mjs')], env, stderr: 'pipe' });
+  const client = new Client({ name: 'annotations-and-proof-test', version: '1' });
+  t.after(() => client.close());
+  await client.connect(transport);
+
+  const instructions = client.getInstructions();
+  assert.match(instructions, /owner\/gated/);
+  assert.match(instructions, /openai\/gpt-6\.2-sol/);
+  const tools = Object.fromEntries((await client.listTools()).tools.map(tool => [tool.name, tool]));
+  assert.equal(tools.thread_get.annotations.readOnlyHint, true);
+  assert.equal(tools.thread_get.annotations.idempotentHint, true);
+  assert.equal(tools.thread_get.annotations.destructiveHint, false);
+  assert.equal(tools.thread_tell.annotations.destructiveHint, true);
+  assert.equal(tools.thread_stop.annotations.destructiveHint, true);
+  assert.equal(tools.thread_spawn.annotations.openWorldHint, true);
+
+  const request_id = randomUUID();
+  const blocked = await client.callTool({ name: 'thread_spawn', arguments: { request_id, prompt: 'Hello gated' } });
+  assert.equal(blocked.isError, true);
+  assert.equal(blocked.structuredContent.error.code, 'github_registration_requires_approval');
+  assert.equal(blocked.structuredContent.error.http_status, 401);
+  assert.equal(blocked.structuredContent.error.request_id, request_id);
+  assert.equal(registrations, 1);
+  const state = JSON.parse(await readFile(env.FAKE_ROOM_STATE, 'utf8'));
+  assert(!state.calls.some(args => args[1] === 'spawn'));
+});
+
+test('server startup failures write diagnostics only to stderr and exit non-zero', { timeout: 10_000 }, async t => {
+  for (const override of [
+    { CLOUDROOM_CLI_PATH: '/nonexistent/room-cli' },
+    { CLOUDROOM_PROJECT_ID: 'proj_legacy' },
+  ]) {
+    const env = { ...(await environment(t)), ...override };
+    const child = spawn(process.execPath, [join(root, 'server.mjs')], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    t.after(() => child.kill('SIGKILL'));
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const [code] = await new Promise(resolve => child.once('close', (c, sig) => resolve([c, sig])));
+    assert.notEqual(code, 0);
+    assert.equal(stdout, '');
+    assert.match(stderr, /\[cloudroom-mcp\] Startup failed:/);
+  }
+});

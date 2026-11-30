@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readdir, unlink } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { GatewayError } from '../src/cli.mjs';
 import { createLocks } from '../src/locks.mjs';
@@ -61,4 +61,42 @@ test('failed lock removal preserves the result while the leftover lock fails clo
   });
   assert.equal(result, 'accepted');
   await assert.rejects(withLock('thread:thr_test', () => assert.fail('Must not enter')), { code: 'operation_locked' });
+});
+
+test('lock files record diagnostics and scope locks by key and server URL', async t => {
+  const configA = await tempConfig(t, { CLOUDROOM_SERVER_URL: 'http://127.0.0.1:39886' });
+  const configB = { ...configA, serverUrl: 'http://127.0.0.1:39887' };
+  const locksA = createLocks(configA);
+  const locksB = createLocks(configB);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  let entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const running = locksA('thread:thr_one', async () => { entered(); await hold; return 'a'; });
+  await ready;
+  try {
+    const [fileName] = await readdir(configA.lockDir);
+    const lockPath = join(configA.lockDir, fileName);
+    const meta = JSON.parse(await readFile(lockPath, 'utf8'));
+    assert.equal(meta.pid, process.pid);
+    assert.equal(meta.key, 'thread:thr_one');
+    assert.equal(meta.server_url, 'http://127.0.0.1:39886');
+    assert(!Number.isNaN(Date.parse(meta.created_at)));
+
+    await assert.rejects(locksA('thread:thr_one', () => assert.fail('Must not enter')), error =>
+      error.code === 'operation_locked' && error.details.lock_path === lockPath && error.details.outcome_unknown === false);
+    assert.equal(await locksA('thread:thr_two', () => 'other-key'), 'other-key');
+    assert.equal(await locksB('thread:thr_one', () => 'other-server'), 'other-server');
+  } finally {
+    release();
+  }
+  assert.equal(await running, 'a');
+});
+
+test('non-EEXIST lock filesystem errors propagate instead of reporting operation_locked', async t => {
+  const config = await tempConfig(t);
+  const notADir = join(config.lockDir, 'regular-file');
+  await writeFile(notADir, 'not a directory\n');
+  const withLock = createLocks({ ...config, lockDir: notADir });
+  await assert.rejects(withLock('thread:thr_test', () => 'never'), error => error.code !== 'operation_locked');
 });

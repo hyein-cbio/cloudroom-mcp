@@ -192,5 +192,208 @@ test('cancelled operations and invalid input do not launch CLI commands', async 
   const service = createService(await tempConfig(t), cli.run);
   await assert.rejects(service.call('thread_get', { thread_id: 'thr_test' }, AbortSignal.abort()));
   await assert.rejects(service.call('thread_spawn', { prompt: 'hello', request_id: randomUUID(), machine: 'local' }));
+  await assert.rejects(service.call('nonexistent_tool', {}), { code: 'unknown_tool' });
   assert.equal(cli.calls.length, 0);
+});
+
+test('archived and deleted threads reject tell and stop while still allowing thread_get inspection', async t => {
+  const config = await tempConfig(t);
+  for (const patch of [{ archivedAt: '2026-11-01T00:00:00Z' }, { deletedAt: '2026-11-01T00:00:00Z' }]) {
+    const cli = fakeCli(info({ thread: { ...info().thread, ...patch } }));
+    const service = createService(config, cli.run);
+    await assert.rejects(service.call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
+      error.code === 'thread_not_writable' && error.details.outcome_unknown === false);
+    await assert.rejects(service.call('thread_stop', { thread_id: 'thr_test' }), error =>
+      error.code === 'thread_not_writable' && error.details.outcome_unknown === false);
+    const got = await service.call('thread_get', { thread_id: 'thr_test' });
+    assert.equal(got.thread_id, 'thr_test');
+    assert(!threadCalls(cli).some(call => ['tell', 'stop', 'update'].includes(call.args[1])));
+  }
+});
+
+test('spawn rejects malformed or mismatched thread creation payloads with outcome_unknown', async t => {
+  const config = await tempConfig(t);
+  for (const badThread of [
+    null,
+    { id: 'bad_id', executionTarget: 'cloud', projectId: 'proj_test', providerId: 'pi' },
+    { id: 'thr_test', executionTarget: 'local', projectId: 'proj_test', providerId: 'pi' },
+    { id: 'thr_test', executionTarget: 'cloud', projectId: 'proj_wrong', providerId: 'pi' },
+    { id: 'thr_test', executionTarget: 'cloud', projectId: 'proj_test', providerId: 'codex' },
+  ]) {
+    const cli = fakeCli();
+    const request_id = randomUUID();
+    const run = (args, opts) => args[0] === 'thread' && args[1] === 'spawn' ? Promise.resolve(badThread) : cli.run(args, opts);
+    await assert.rejects(createService(config, run).call('thread_spawn', { request_id, prompt: 'hi' }), error =>
+      error.code === 'invalid_cli_response' && error.details.outcome_unknown === true &&
+      error.details.request_id === request_id && error.details.phase === 'thread_creation' &&
+      error.details.returned_thread_id === (badThread?.id ?? null));
+  }
+});
+
+test('tell handles reasoning-only and model-only updates, error-state threads, and resolved/interrupted interactions', async t => {
+  const config = await tempConfig(t);
+  // Reasoning-only change on an error thread with resolved/interrupted interactions: no --provider flag, session unchanged
+  const reasoningCli = fakeCli(info({
+    thread: { ...info().thread, status: 'error' },
+    execution: { model: 'openai/gpt-6.2-sol', reasoningLevel: 'low' },
+  }));
+  const runWithHistory = (args, opts) => args[1] === 'interactions'
+    ? Promise.resolve([{ status: 'resolved' }, { status: 'interrupted' }])
+    : reasoningCli.run(args, opts);
+  const reasoningResult = await createService(config, runWithHistory).call('thread_tell', {
+    thread_id: 'thr_test', prompt: 'continue', mode: 'auto',
+  });
+  const updateArgs = threadCalls(reasoningCli).find(call => call.args[1] === 'update').args;
+  assert.equal(updateArgs.includes('--provider'), false);
+  assert.equal(reasoningResult.settings_updated, true);
+  assert.equal(reasoningResult.native_session_may_have_changed, false);
+  assert(threadCalls(reasoningCli).find(call => call.args[1] === 'tell').args.includes('auto'));
+
+  // Model-only change: no --provider flag, native_session_may_have_changed is true
+  const modelCli = fakeCli(info({ execution: { model: 'openai/gpt-6.1-sol', reasoningLevel: 'high' } }));
+  const modelResult = await createService(config, modelCli.run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' });
+  const modelUpdateArgs = threadCalls(modelCli).find(call => call.args[1] === 'update').args;
+  assert.equal(modelUpdateArgs.includes('--provider'), false);
+  assert.equal(modelResult.settings_updated, true);
+  assert.equal(modelResult.native_session_may_have_changed, true);
+});
+
+test('tell rejects unknown execution state, malformed delivery responses, and rethrows non-GatewayError', async t => {
+  const config = await tempConfig(t);
+  for (const execution of [null, {}, { model: 123, reasoningLevel: 'high' }, { model: 'm', reasoningLevel: null }]) {
+    const cli = fakeCli(info({ execution }));
+    await assert.rejects(createService(config, cli.run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
+      error.code === 'execution_unknown' && error.details.outcome_unknown === false);
+  }
+  for (const badDelivery of [null, { ok: false, threadId: 'thr_test', delivery: 'sent' },
+    { ok: true, threadId: 'thr_other', delivery: 'sent' }, { ok: true, threadId: 'thr_test', delivery: 'dropped' }]) {
+    const cli = fakeCli();
+    const run = (args, opts) => args[1] === 'tell' ? Promise.resolve(badDelivery) : cli.run(args, opts);
+    await assert.rejects(createService(config, run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }), error =>
+      error.code === 'invalid_cli_response' && error.details.outcome_unknown === true && error.details.phase === 'message_submission');
+  }
+  const cli = fakeCli();
+  const unexpected = new TypeError('unexpected failure');
+  const run = (args, opts) => args[1] === 'tell' ? Promise.reject(unexpected) : cli.run(args, opts);
+  await assert.rejects(createService(config, run).call('thread_tell', { thread_id: 'thr_test', prompt: 'hi' }),
+    error => error === unexpected);
+});
+
+test('get clips oversized output and errors, flags snapshot changes, and validates output/events strictly', async t => {
+  const config = await tempConfig(t);
+  let showCount = 0;
+  const cli = fakeCli(info({ lastError: 'L'.repeat(9_000) }));
+  cli.setOutput({ output: 'O'.repeat(20_000), error: 'E'.repeat(9_000) });
+  cli.setEvents([{ id: 'evt_1', seq: 5, type: 'turn/completed', createdAt: 100, data: { requestId: 'req_1', ok: true } }]);
+  const run = async (args, opts) => {
+    const result = await cli.run(args, opts);
+    if (args[0] === 'thread' && args[1] === 'show') {
+      showCount++;
+      if (showCount === 2) result.thread.updatedAt = 2;
+    }
+    return result;
+  };
+  const got = await createService(config, run).call('thread_get', { thread_id: 'thr_test', after_seq: 4, event_limit: 5 });
+  assert.equal(got.latest_available_output.truncated, true);
+  assert.equal(got.latest_available_output.text.length, 16_000);
+  assert.equal(got.latest_available_output.original_chars, 20_000);
+  assert.equal(got.output_error.truncated, true);
+  assert.equal(got.output_error.text.length, 8_000);
+  assert.equal(got.last_error.truncated, true);
+  assert.equal(got.last_error.text.length, 8_000);
+  assert.equal(got.snapshot_changed, true);
+  assert.equal(got.possibly_more_events, false);
+  assert.equal(got.next_after_seq, 5);
+  assert.equal(got.events[0].data_truncated, false);
+  assert.deepEqual(got.events[0].data, { requestId: 'req_1', ok: true });
+  assert.equal('data_preview' in got.events[0], false);
+
+  // Empty event page keeps after_seq as next_after_seq
+  const emptyCli = fakeCli();
+  emptyCli.setEvents([]);
+  const emptyGot = await createService(config, emptyCli.run).call('thread_get', { thread_id: 'thr_test', after_seq: 42 });
+  assert.equal(emptyGot.next_after_seq, 42);
+  assert.equal(emptyGot.possibly_more_events, false);
+
+  // Malformed output payloads
+  for (const badOutput of [null, {}, { output: 'ok' }, { error: null }, { output: 123, error: null }]) {
+    const outCli = fakeCli();
+    outCli.setOutput(badOutput);
+    await assert.rejects(createService(config, outCli.run).call('thread_get', { thread_id: 'thr_test' }),
+      { code: 'invalid_cli_response' });
+  }
+
+  // Malformed event pages (non-array, over limit, seq <= after_seq, non-integer seq, non-object entry)
+  for (const badEvents of [
+    'not-array',
+    [{ seq: 1 }, { seq: 2 }, { seq: 3 }],
+    [{ seq: 5 }],
+    [{ seq: 6.5 }],
+    [null],
+  ]) {
+    const evtCli = fakeCli();
+    evtCli.setEvents(badEvents);
+    await assert.rejects(createService(config, evtCli.run).call('thread_get', {
+      thread_id: 'thr_test', after_seq: 5, event_limit: 2,
+    }), { code: 'invalid_cli_response' });
+  }
+
+  // Malformed thread show response
+  const badShowRun = async args => args[0] === 'thread' && args[1] === 'show' ? null : {};
+  await assert.rejects(createService(config, badShowRun).call('thread_get', { thread_id: 'thr_test' }),
+    { code: 'invalid_cli_response' });
+});
+
+test('stop rejects malformed responses with outcome_unknown and shares thread locks with tell', async t => {
+  const config = await tempConfig(t);
+  for (const badStop of [null, { ok: false, threadId: 'thr_test' }, { ok: true, threadId: 'thr_other' }]) {
+    const cli = fakeCli();
+    const run = (args, opts) => args[1] === 'stop' ? Promise.resolve(badStop) : cli.run(args, opts);
+    await assert.rejects(createService(config, run).call('thread_stop', { thread_id: 'thr_test' }), error =>
+      error.code === 'invalid_cli_response' && error.details.outcome_unknown === true);
+  }
+
+  // Concurrent tell + stop on the same thread collide on the same lock
+  const cli = fakeCli();
+  let entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const run = async (args, opts) => {
+    if (args[1] === 'tell') { entered(); await hold; }
+    return cli.run(args, opts);
+  };
+  const service = createService(config, run);
+  const running = service.call('thread_tell', { thread_id: 'thr_test', prompt: 'slow' });
+  await ready;
+  try {
+    await assert.rejects(service.call('thread_stop', { thread_id: 'thr_test' }), { code: 'operation_locked' });
+  } finally {
+    release();
+  }
+  await running;
+});
+
+test('concurrent spawn calls with the same request_id fail closed with operation_locked', async t => {
+  const config = await tempConfig(t, { CLOUDROOM_GITHUB_REPO: undefined });
+  const cli = fakeCli(info({ thread: { ...info().thread, projectId: 'proj_personal' } }));
+  let entered;
+  const ready = new Promise(resolve => { entered = resolve; });
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const run = async (args, opts) => {
+    if (args[1] === 'spawn') { entered(); await hold; }
+    return cli.run(args, opts);
+  };
+  const service = createService(config, run);
+  const request_id = randomUUID();
+  const running = service.call('thread_spawn', { request_id, prompt: 'first' });
+  await ready;
+  try {
+    await assert.rejects(service.call('thread_spawn', { request_id, prompt: 'first' }), error =>
+      error.code === 'operation_locked' && error.details.request_id === request_id);
+  } finally {
+    release();
+  }
+  await running;
 });

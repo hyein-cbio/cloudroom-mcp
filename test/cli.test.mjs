@@ -10,9 +10,16 @@ await chmod(fixture, 0o755);
 
 test('CLI runner executes argv without a shell and strips inherited controller context', async t => {
   const config = await tempConfig(t, { CLOUDROOM_CLI_PATH: fixture });
-  const old = { ROOM_CLI: process.env.ROOM_CLI, ROOM_THREAD_ID: process.env.ROOM_THREAD_ID };
+  const old = {
+    ROOM_CLI: process.env.ROOM_CLI,
+    ROOM_THREAD_ID: process.env.ROOM_THREAD_ID,
+    BB_AUTOMATION_RUN_ID: process.env.BB_AUTOMATION_RUN_ID,
+    HERDR_ENV: process.env.HERDR_ENV,
+  };
   process.env.ROOM_CLI = '/do/not/run';
   process.env.ROOM_THREAD_ID = 'thr_controller';
+  process.env.BB_AUTOMATION_RUN_ID = 'auto_123';
+  process.env.HERDR_ENV = '1';
   const run = createCli(config);
   for (const [key, value] of Object.entries(old)) {
     if (value === undefined) delete process.env[key];
@@ -27,19 +34,43 @@ test('CLI runner executes argv without a shell and strips inherited controller c
 test('nonzero exits, malformed JSON and oversized output are explicit errors', async t => {
   const run = createCli(await tempConfig(t, { CLOUDROOM_CLI_PATH: fixture }));
   await assert.rejects(run(['test_failure'], { mutating: true }), error =>
-    error.code === 'cli_failed' && error.details.exit_code === 7 && error.details.outcome_unknown);
-  await assert.rejects(run(['test_bad_json']), { code: 'invalid_cli_json' });
-  await assert.rejects(run(['test_big_output']), { code: 'output_limit' });
+    error.code === 'cli_failed' && error.details.exit_code === 7 && error.details.outcome_unknown === true &&
+    error.details.stderr_truncated === false);
+  await assert.rejects(run(['test_failure'], { mutating: false }), error =>
+    error.code === 'cli_failed' && error.details.exit_code === 7 && error.details.outcome_unknown === false);
+  await assert.rejects(run(['test_empty_failure']), error =>
+    error.code === 'cli_failed' && error.message === 'room-cli exited unsuccessfully' &&
+    error.details.exit_code === 3 && error.details.stderr_truncated === false);
+  await assert.rejects(run(['test_long_stderr']), error =>
+    error.code === 'cli_failed' && error.message.length === 8_000 &&
+    error.details.exit_code === 2 && error.details.stderr_truncated === true);
+  await assert.rejects(run(['test_sigkill'], { mutating: true }), error =>
+    error.code === 'cli_failed' && error.details.exit_code === null &&
+    error.details.signal === 'SIGKILL' && error.details.outcome_unknown === true);
+  await assert.rejects(run(['test_bad_json']), error =>
+    error.code === 'invalid_cli_json' && error.details.outcome_unknown === false);
+  await assert.rejects(run(['test_bad_json'], { mutating: true }), error =>
+    error.code === 'invalid_cli_json' && error.details.outcome_unknown === true);
+  await assert.rejects(run(['test_big_output']), error =>
+    error.code === 'output_limit' && error.details.outcome_unknown === false);
+  await assert.rejects(run(['test_big_stderr'], { mutating: true }), error =>
+    error.code === 'output_limit' && error.details.outcome_unknown === true &&
+    typeof error.details.guidance === 'string');
 });
 
 test('timeouts and cancellation terminate only the CLI and flag ambiguous writes', async t => {
   const run = createCli(await tempConfig(t, { CLOUDROOM_CLI_PATH: fixture, CLOUDROOM_TIMEOUT_MS: '150' }));
   await assert.rejects(run(['test_hang'], { mutating: true }), error =>
-    error.code === 'timeout' && error.details.outcome_unknown);
+    error.code === 'timeout' && error.details.outcome_unknown === true && typeof error.details.guidance === 'string');
+  await assert.rejects(run(['test_hang'], { mutating: false }), error =>
+    error.code === 'timeout' && error.details.outcome_unknown === false && error.details.guidance === undefined);
+  await assert.rejects(run(['test_hang'], { signal: AbortSignal.timeout(50), mutating: true }), error =>
+    error.code === 'timeout' && error.details.outcome_unknown === true);
   const controller = new AbortController();
   const pending = run(['test_hang'], { signal: controller.signal, mutating: true });
   setTimeout(() => controller.abort(), 50);
-  await assert.rejects(pending, { code: 'cancelled' });
+  await assert.rejects(pending, error =>
+    error.code === 'cancelled' && error.details.outcome_unknown === true);
   await assert.rejects(run(['test_echo'], { signal: AbortSignal.abort() }), error =>
     error.code === 'cancelled' && error.details.outcome_unknown === false);
 });

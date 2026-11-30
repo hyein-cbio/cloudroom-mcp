@@ -4,12 +4,20 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 switch (args[0]) {
   case 'test_echo':
-    console.log(JSON.stringify({ args, env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('ROOM_'))) }));
+    console.log(JSON.stringify({
+      args,
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+        key.startsWith('ROOM_') || key.startsWith('BB_AUTOMATION_') || key === 'HERDR_ENV')),
+    }));
     process.exit(0);
   case 'test_bad_json': console.log('not json'); process.exit(0);
   case 'test_failure': console.error('test CLI failure'); process.exit(7);
+  case 'test_empty_failure': process.exit(3);
+  case 'test_long_stderr': process.stderr.write('e'.repeat(10_000)); process.exit(2);
+  case 'test_sigkill': process.kill(process.pid, 'SIGKILL'); break;
   case 'test_hang': setInterval(() => {}, 1000); break;
   case 'test_big_output': process.stdout.write('x'.repeat(2_000_000)); break;
+  case 'test_big_stderr': process.stderr.write('e'.repeat(2_000_000)); break;
   default: {
     const path = process.env.FAKE_ROOM_STATE;
     if (!path) throw new Error('Fake CLI requires FAKE_ROOM_STATE');

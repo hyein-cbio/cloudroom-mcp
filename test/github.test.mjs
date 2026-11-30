@@ -5,11 +5,16 @@ import { createGithubRegistration, GITHUB_REGISTRATION_PATH, repositoryFromRemot
 import { tempConfig } from './helpers.mjs';
 
 test('stored GitHub remotes are normalized without treating arbitrary URLs or paths as repositories', () => {
-  for (const value of ['https://github.com/Owner/Test.git', 'https://github.com/owner/test', 'git@github.com:owner/test.git']) {
-    assert.equal(repositoryFromRemote(value), 'owner/test');
+  for (const value of [
+    'https://github.com/Owner/Test.git', 'https://github.com/Owner/Test.GIT',
+    'https://github.com/owner/test', 'https://github.com/Owner/Test/',
+    'git@github.com:owner/test.git', 'GIT@GITHUB.COM:Owner/Test.GIT', 'git@github.com:Owner/Test',
+  ]) {
+    assert.equal(repositoryFromRemote(value), 'owner/test', value);
   }
-  for (const value of [null, '/local/repo', 'https://evil.test/owner/test.git', 'https://github.com.evil.test/owner/test.git',
-    'https://github.com/owner/test.git?token=secret', 'https://user:secret@github.com/owner/test.git',
+  for (const value of [null, undefined, 123, {}, '', '/local/repo', 'https://evil.test/owner/test.git',
+    'https://github.com.evil.test/owner/test.git', 'https://github.com/owner/test.git?token=secret',
+    'https://github.com/owner/test#main', 'https://user:secret@github.com/owner/test.git',
     'https://github.com:8443/owner/test.git', 'http://github.com/owner/test', 'https://github.com/owner/test/tree/main']) {
     assert.equal(repositoryFromRemote(value), null, String(value));
   }
@@ -73,9 +78,46 @@ test('caller-proof rejection reports required approval without forging proof or 
 });
 
 test('oversized registration output is bounded and reported as an uncertain mutation', async t => {
-  const register = createGithubRegistration(await tempConfig(t), async () => new Response('x'.repeat(70_000)));
-  await assert.rejects(register('owner/test'), error =>
+  const config = await tempConfig(t);
+  const exactPrefix = '{"projectId":"proj_exact"}';
+  const exactBody = exactPrefix + ' '.repeat(65_536 - exactPrefix.length);
+  assert.equal(Buffer.byteLength(exactBody, 'utf8'), 65_536);
+  const okRegister = createGithubRegistration(config, async () => new Response(exactBody));
+  assert.equal(await okRegister('owner/test'), 'proj_exact');
+
+  const overRegister = createGithubRegistration(config, async () => new Response(exactBody + ' '));
+  await assert.rejects(overRegister('owner/test'), error =>
     error.code === 'github_response_limit' && error.details.outcome_unknown === true);
+
+  const emptyBodyRegister = createGithubRegistration(config, async () => new Response(null, { status: 200 }));
+  await assert.rejects(emptyBodyRegister('owner/test'), error =>
+    error.code === 'invalid_github_response' && error.details.outcome_unknown === true);
+
+  const longErrRegister = createGithubRegistration(config, async () => new Response('e'.repeat(5_000), { status: 502 }));
+  await assert.rejects(longErrRegister('owner/test'), error =>
+    error.code === 'github_registration_failed' && error.details.http_status === 502 &&
+    error.message.length <= 2_100 && error.details.outcome_unknown === true);
+});
+
+test('registration rejects invalid repo inputs before making HTTP calls and distinguishes in-flight cancel vs timeout', async t => {
+  const config = await tempConfig(t, { CLOUDROOM_TIMEOUT_MS: '150' });
+  let calls = 0;
+  const register = createGithubRegistration(config, async (_url, { signal }) => {
+    calls++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Unexpected long wait')), 1000);
+      signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+    });
+  });
+  await assert.rejects(register('https://github.com/owner/test.git'));
+  assert.equal(calls, 0);
+
+  const controller = new AbortController();
+  const pending = register('owner/test', { signal: controller.signal });
+  setTimeout(() => controller.abort(new Error('client cancelled')), 30);
+  await assert.rejects(pending, error =>
+    error.code === 'cancelled' && error.details.outcome_unknown === true && error.details.phase === 'repository_registration');
+  assert.equal(calls, 1);
 });
 
 test('registration cancellation and deadlines do not cause hidden retries', async t => {

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, cliEnvironment } from '../src/config.mjs';
-import { githubRepo, schemas } from '../src/schemas.mjs';
+import { checkExecutable, loadConfig, cliEnvironment } from '../src/config.mjs';
+import { branch, githubRepo, reasoningLevel, schemas } from '../src/schemas.mjs';
 
 test('Personal is the default; no repository or branch configuration is required', () => {
   const defaults = loadConfig({});
@@ -99,4 +100,81 @@ test('spawn title validation permits leading dashes while retaining text limits'
   for (const title of ['', '   ', 'x'.repeat(201), 'x\0y', 'x\ny', 'x\ty', 'x\x7fy']) {
     assert.equal(schemas.thread_spawn.safeParse({ ...base, title }).success, false, JSON.stringify(title));
   }
+});
+
+test('server URL accepts loopback HTTP origins only and rejects credentials, paths, queries and hashes', () => {
+  for (const url of ['http://127.0.0.1:39886', 'http://localhost:39886', 'http://[::1]:39886', 'http://127.0.0.1:8080/']) {
+    assert.equal(loadConfig({ CLOUDROOM_SERVER_URL: url }).serverUrl, new URL(url).origin);
+  }
+  for (const url of [
+    'https://127.0.0.1:39886', 'http://127.0.0.1:39886/api', 'http://127.0.0.1:39886/?a=1',
+    'http://127.0.0.1:39886/#frag', 'http://user@localhost:39886', 'http://user:pass@127.0.0.1:39886',
+    'http://127.0.0.1.evil.test:39886', 'not-a-url',
+  ]) {
+    assert.throws(() => loadConfig({ CLOUDROOM_SERVER_URL: url }), /loopback HTTP origin|Invalid URL/, url);
+  }
+});
+
+test('timeout boundaries, allowlist deduplication and blank legacy vars are handled cleanly', () => {
+  assert.equal(loadConfig({ CLOUDROOM_TIMEOUT_MS: '100' }).timeoutMs, 100);
+  assert.equal(loadConfig({ CLOUDROOM_TIMEOUT_MS: '120000' }).timeoutMs, 120_000);
+  for (const value of ['99', '120001', '100.5', '0', '-1', 'Infinity']) {
+    assert.throws(() => loadConfig({ CLOUDROOM_TIMEOUT_MS: value }), /CLOUDROOM_TIMEOUT_MS/, value);
+  }
+  const deduped = loadConfig({
+    CLOUDROOM_GITHUB_REPO: 'Owner/Repo',
+    CLOUDROOM_ALLOWED_GITHUB_REPOS: ' , owner/repo , OWNER/Second , , ',
+    CLOUDROOM_PROJECT_ID: '   ',
+    CLOUDROOM_ALLOWED_PROJECT_IDS: '',
+  });
+  assert.deepEqual([...deduped.allowedGithubRepos], ['owner/repo', 'owner/second']);
+});
+
+test('checkExecutable verifies executable permissions and rejects missing or non-executable files', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cloudroom-exec-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const execFile = join(dir, 'room-cli');
+  const plainFile = join(dir, 'not-exec');
+  await writeFile(execFile, '#!/bin/sh\n');
+  await chmod(execFile, 0o755);
+  await writeFile(plainFile, 'text\n');
+  await chmod(plainFile, 0o644);
+  await checkExecutable(loadConfig({ CLOUDROOM_CLI_PATH: execFile }));
+  await assert.rejects(checkExecutable(loadConfig({ CLOUDROOM_CLI_PATH: plainFile })));
+  await assert.rejects(checkExecutable(loadConfig({ CLOUDROOM_CLI_PATH: join(dir, 'missing') })));
+});
+
+test('branch, reasoning, prompt byte-limit and thread tool schemas enforce strict bounds', () => {
+  for (const ref of ['main', 'feature/cloud-1', 'release/v1.0.0', 'a/b/c']) {
+    assert.equal(branch.parse(ref), ref);
+  }
+  for (const bad of [
+    '', '@', 'main@{0}', 'a..b', 'a.lock', 'a/.hidden', 'a//b', '.lead', '-lead',
+    'trail/', 'trail.', 'a~1', 'a^2', 'a:b', 'a?b', 'a*b', 'a[0]', 'a\\b', 'a\nb', 'x'.repeat(257),
+  ]) {
+    assert.equal(branch.safeParse(bad).success, false, JSON.stringify(bad));
+  }
+  for (const level of ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode']) {
+    assert.equal(reasoningLevel.parse(level), level);
+  }
+  assert.equal(reasoningLevel.safeParse('extreme').success, false);
+  const base = { request_id: '7de7f6e0-8149-4a5b-b9c5-8b06882ab320' };
+  assert(schemas.thread_spawn.safeParse({ ...base, prompt: 'a'.repeat(48_000) }).success);
+  assert.equal(schemas.thread_spawn.safeParse({ ...base, prompt: 'a'.repeat(48_001) }).success, false);
+  assert(schemas.thread_spawn.safeParse({ ...base, prompt: '한'.repeat(16_000) }).success);
+  assert.equal(schemas.thread_spawn.safeParse({ ...base, prompt: '한'.repeat(16_001) }).success, false);
+  for (const mode of ['queue', 'steer', 'auto']) {
+    assert(schemas.thread_tell.safeParse({ thread_id: 'thr_ok', prompt: 'hi', mode }).success);
+  }
+  assert.equal(schemas.thread_tell.safeParse({ thread_id: 'thr_ok', prompt: 'hi', mode: 'force' }).success, false);
+  assert.equal(schemas.thread_tell.safeParse({ thread_id: 'bad_id', prompt: 'hi' }).success, false);
+  assert.equal(schemas.thread_tell.safeParse({ thread_id: 'thr_' + 'a'.repeat(125), prompt: 'hi' }).success, false);
+  assert.equal(schemas.thread_tell.safeParse({ thread_id: 'thr_ok', prompt: 'hi', extra: 1 }).success, false);
+  assert(schemas.thread_get.safeParse({ thread_id: 'thr_ok', after_seq: 0, event_limit: 1 }).success);
+  assert(schemas.thread_get.safeParse({ thread_id: 'thr_ok', after_seq: 10, event_limit: 100 }).success);
+  assert.equal(schemas.thread_get.safeParse({ thread_id: 'thr_ok', after_seq: -1 }).success, false);
+  assert.equal(schemas.thread_get.safeParse({ thread_id: 'thr_ok', after_seq: 1.5 }).success, false);
+  assert.equal(schemas.thread_get.safeParse({ thread_id: 'thr_ok', event_limit: 0 }).success, false);
+  assert.equal(schemas.thread_stop.safeParse({ thread_id: 'bad' }).success, false);
+  assert.equal(schemas.thread_stop.safeParse({ thread_id: 'thr_ok', force: true }).success, false);
 });
