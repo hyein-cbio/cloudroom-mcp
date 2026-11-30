@@ -86,6 +86,7 @@ export async function handshake(commandName, args, cwd, env, version) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
     });
   }
+  let failed = false;
   try {
     const init = await rpc('initialize', {
       protocolVersion: '2025-11-25', capabilities: {},
@@ -110,6 +111,9 @@ export async function handshake(commandName, args, cwd, env, version) {
     const unknown = await rpc('release-check/unknown');
     assert.equal(unknown.error.code, -32601);
     return { initialize: init.result, tools: listed.result.tools, ping: ping.result, unknownMethodCode: unknown.error.code };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     child.stdin.end();
     const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
@@ -118,8 +122,10 @@ export async function handshake(commandName, args, cwd, env, version) {
     lines.close();
     // 'close' follows stdio draining, including a final line without a newline.
     // Do not accept a clean exit if stdout became invalid during EOF shutdown.
-    assert(!protocolError, String(protocolError));
-    assert.equal(status.code, 0, JSON.stringify(status));
-    assert.equal(stderr, '', 'Unexpected MCP stderr: ' + stderr.slice(0, 1000));
+    if (!failed) {
+      assert(!protocolError, String(protocolError));
+      assert.equal(status.code, 0, JSON.stringify(status));
+      assert.equal(stderr, '', 'Unexpected MCP stderr: ' + stderr.slice(0, 1000));
+    }
   }
 }
