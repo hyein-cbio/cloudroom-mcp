@@ -6,26 +6,185 @@
 
 Licensed under the [MIT License](LICENSE).
 
-A **Cloud-only stdio MCP server** wrapping `room-cli`. Local Pi/Devin clients submit
-instructions and inspect results; agents and workspaces run on Cloudroom Cloud VMs.
+A **Cloud-only stdio MCP server** wrapping `room-cli`. Local Pi/Devin and other MCP clients submit instructions and inspect results; agents and workspaces run on Cloudroom Cloud VMs.
 
 - Exactly four tools: `thread_spawn`, `thread_tell`, `thread_get`, and `thread_stop`.
-- Node.js 22+, no build step. Uses MCP SDK v2; legacy 2025-11-25 stdio connections are also tested.
+- Node.js 22+, no build step. Uses MCP SDK v2; legacy `2025-11-25` stdio connections are also tested.
 - The Cloudroom control server must be running locally. **A local control server does not mean local agent execution.**
 - Configure Cloud authentication and the chosen provider's authentication/runtime in Cloudroom beforehand. GitHub access is needed for repository-backed projects, not Personal.
 - This repository provides the MCP server only. It does not create a SKILL or modify global MCP configuration.
 
+## Contents
+
+- [Upstream project](#upstream-project)
+- [Quick start: install `room-cli`, authenticate, and enable MCP](#quick-start-install-room-cli-authenticate-and-enable-mcp)
+  - [Step 1: Install Node.js, Cloudroom, and `room-cli`](#step-1-install-nodejs-cloudroom-and-room-cli)
+  - [Step 2: Authenticate Cloudroom, your Cloud provider, and GitHub](#step-2-authenticate-cloudroom-your-cloud-provider-and-github)
+  - [Step 3: Enable the MCP server in your client](#step-3-enable-the-mcp-server-in-your-client)
+  - [Step 4: Verify the MCP server is active](#step-4-verify-the-mcp-server-is-active)
+- [Compatibility and prerequisites](#compatibility-and-prerequisites)
+- [Defaults and options](#defaults-and-options)
+- [Tools](#tools)
+- [Safeguards](#safeguards)
+- [Troubleshooting](#troubleshooting)
+- [GitHub sources and non-goals](#github-sources-and-non-goals)
+- [Verification](#verification)
+
 ## Upstream project
 
-Cloudroom and `room-cli`: [davidondrej/cloudroom-core](https://github.com/davidondrej/cloudroom-core).
+Cloudroom and `room-cli`: [cloudroom.dev](https://cloudroom.dev) / [davidondrej/cloudroom](https://github.com/davidondrej/cloudroom) (formerly [davidondrej/cloudroom-core](https://github.com/davidondrej/cloudroom-core)).
 This repository is an unofficial, independent MCP adapter that invokes `room-cli`; it is not maintained or endorsed by the Cloudroom project. GitHub-only project registration uses one internal Cloudroom HTTP endpoint because the CLI does not expose that operation.
 
-## Install and run
+## Quick start: install `room-cli`, authenticate, and enable MCP
 
-Install Node.js 22+ and Cloudroom first. Start Cloudroom's local control server and configure Cloud/provider authentication.
-**npm installs this adapter only**, not Cloudroom, `room-cli`, provider CLIs, or their credentials.
+**`npm` installs this MCP adapter only**—it does not install Cloudroom, `room-cli`, provider CLIs, or credentials. Follow the four steps below in order.
 
-For an MCP client using `mcpServers`, merge this version-pinned entry into its settings:
+### Step 1: Install Node.js, Cloudroom, and `room-cli`
+
+1. **Install Node.js 22+** and confirm:
+
+   ```bash
+   node --version
+   ```
+
+2. **Install and launch Cloudroom (which provides `room-cli`).**
+   - **`room-cli` is not distributed as a standalone CLI package** (there is no separate `npm` or Homebrew formula for it). It is bundled inside the Cloudroom desktop app and acts as a thin client against Cloudroom's local control server (`http://127.0.0.1:39886`), so installing and running Cloudroom is required on desktop systems.
+   - Download Cloudroom from [cloudroom.dev](https://cloudroom.dev) or [GitHub Releases](https://github.com/davidondrej/cloudroom/releases), install it, and launch the app.
+   - Launching Cloudroom automatically:
+     - starts the local control server at `http://127.0.0.1:39886` (keep the app/control server running whenever you use `cloudroom-mcp`), and
+     - installs the `~/.local/bin/room-cli` symlink pointing into the installed Cloudroom app bundle (for example, inside `/Applications/Cloudroom.app` on macOS).
+   - *(Headless Linux servers without the desktop app must install Cloudroom Core from [davidondrej/cloudroom](https://github.com/davidondrej/cloudroom) instead.)*
+
+3. **Verify `room-cli` and the local control server:**
+
+   ```bash
+   ~/.local/bin/room-cli --version
+   ~/.local/bin/room-cli status --json
+   ```
+
+   If `room-cli` is not found on your shell `PATH`, add `~/.local/bin` to your shell profile (for example `~/.zprofile` or `~/.zshrc`):
+
+   ```bash
+   export PATH="$HOME/.local/bin:$PATH"
+   ```
+
+   `cloudroom-mcp` looks for `~/.local/bin/room-cli` by default. If your `room-cli` executable is at a different path, set `CLOUDROOM_CLI_PATH` to its absolute path in Step 3.
+
+### Step 2: Authenticate Cloudroom, your Cloud provider, and GitHub
+
+Cloud execution has two required authentication steps (Cloudroom Cloud account + Cloud agent provider) and one optional step (GitHub, for repository-backed projects only).
+
+#### 2a. Sign in to Cloudroom Cloud (required)
+
+Connect your local Cloudroom app to your Cloudroom account and Cloud VM either in the app (**Settings → Machines → Cloudroom account**) or from the terminal:
+
+```bash
+room-cli cloud sign-in
+```
+
+Open and confirm the browser link printed by the command, then check Cloud readiness:
+
+```bash
+room-cli cloud status --json
+```
+
+Verify that your account is signed in and Cloud is ready before continuing.
+
+#### 2b. Authenticate your Cloud agent provider (required)
+
+Agents run inside your Cloudroom Cloud VM, so the provider you choose must be authenticated for Cloud (separate from any local CLI login).
+
+- **Pi** *(current source default: provider `pi`, model `openai/gpt-6.2-sol`, reasoning `high`)* — send a provider API key via stdin (never pass secrets as command arguments), or configure it in the Cloudroom app:
+
+  ```bash
+  room-cli cloud pi key openai
+  ```
+
+  Replace `openai` with the Pi provider you want to configure.
+
+- **Codex on Cloud:**
+
+  ```bash
+  room-cli cloud codex login
+  room-cli cloud codex status --json
+  ```
+
+- **Cursor on Cloud:**
+
+  ```bash
+  room-cli cloud cursor login
+  room-cli cloud cursor status
+  ```
+
+  *(Or pipe an API key via stdin with `room-cli cloud cursor key`.)*
+
+- **Other providers (e.g. `acp-devin`, Claude Code):** configure their Cloud authentication in the Cloudroom app.
+
+Inspect which providers and models are available on your Cloud VM:
+
+```bash
+room-cli provider list --machine cloud --json
+room-cli provider models pi --machine cloud --json
+```
+
+> **Note on default model availability:** The current source defaults to `pi` / `openai/gpt-6.2-sol` / `high`, which is **not available on every account**. Also, the pinned npm release (`0.1.1`) predates the switch to the Pi default. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together in Step 3 to match a provider and model available on your account.
+
+#### 2c. Connect GitHub (optional — repository projects only)
+
+Skip this step if you only use Personal (`proj_personal`), which requires no repository or GitHub access.
+
+To run Cloud threads against GitHub repositories, connect GitHub in the Cloudroom app or via CLI:
+
+```bash
+room-cli cloud github login
+room-cli cloud github status
+```
+
+Only pushed remote commits are available to Cloud workspaces; uncommitted local files are never uploaded. On Cloudroom v142, unregistered repositories may need to be registered in the Cloudroom app first (see [Compatibility and prerequisites](#compatibility-and-prerequisites)).
+
+### Step 3: Enable the MCP server in your client
+
+You do **not** run `cloudroom-mcp` as a background daemon—your MCP client launches it automatically over **stdio**. Choose the setup method for your client:
+
+#### Option A: Pi (built-in MCP)
+
+This is an external MCP server, not a Pi extension/package—`pi install` is not needed.
+
+For Personal-only use:
+
+```bash
+pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.1
+pi mcp list
+```
+
+To allow specific GitHub repositories while keeping Personal as the default, pass `--env` **instead**:
+
+```bash
+pi mcp add room --exposure direct \
+  --env CLOUDROOM_ALLOWED_GITHUB_REPOS=owner/repository \
+  -- npx --yes cloudroom-mcp@0.1.1
+pi mcp list
+```
+
+Useful variations:
+- Make a repository the default (and automatically allowlisted): `--env CLOUDROOM_GITHUB_REPO=owner/repository`.
+- Set default provider/model/reasoning or custom `room-cli` path: repeat `--env KEY=VALUE` (see [Environment variables](#environment-variables)).
+- Project-local registration: run `pi mcp add room --local ...` from the **coding project's directory** to write `.pi/mcp.json` there (Pi loads project-local MCP configs only after you trust the project).
+- Manual configuration: merge [mcp.example.json](mcp.example.json) into `~/.pi/agent/mcp.json` (it includes Pi's `"exposure": "direct"` and `"timeout": 60`).
+
+Notes for Pi:
+- `--exposure direct` exposes all four tools directly to the model.
+- `pi mcp add room` writes to `~/.pi/agent/mcp.json` and replaces any existing `room` entry (without touching other named servers), so inspect existing settings before re-registering.
+- In an already running Pi session, apply changes with:
+
+  ```text
+  /reload
+  /mcp
+  ```
+
+#### Option B: General MCP clients (`mcpServers` JSON)
+
+For clients using the `mcpServers` JSON format (for example Claude Desktop, Cursor, Windsurf, or Antigravity), merge this version-pinned entry into your client's MCP settings without overwriting other servers:
 
 ```json
 {
@@ -38,65 +197,143 @@ For an MCP client using `mcpServers`, merge this version-pinned entry into its s
 }
 ```
 
-The client launches the server; no clone or global installation is needed. `npx` needs registry access on first use.
-Use an absolute `npx` path if your GUI client cannot find it. Upgrade by explicitly changing the pinned version.
-Pass options through the entry's `env` object; see [Defaults and options](#defaults-and-options).
-The CLI is expected at `~/.local/bin/room-cli`; set `CLOUDROOM_CLI_PATH` to its absolute path otherwise.
+To allow GitHub repositories or customize defaults, add an `env` object to the `room` entry:
 
-To start it manually (it waits for MCP input):
-
-```bash
-npx --yes cloudroom-mcp@0.1.1
+```json
+{
+  "mcpServers": {
+    "room": {
+      "command": "npx",
+      "args": ["--yes", "cloudroom-mcp@0.1.1"],
+      "env": {
+        "CLOUDROOM_ALLOWED_GITHUB_REPOS": "owner/repository",
+        "CLOUDROOM_DEFAULT_PROVIDER": "pi",
+        "CLOUDROOM_DEFAULT_MODEL": "openai/gpt-6.2-sol",
+        "CLOUDROOM_DEFAULT_REASONING_LEVEL": "high"
+      }
+    }
+  }
+}
 ```
 
-Alternatively, install from source:
+Important client configuration notes:
+- **No clone or global install required.** `npx` needs npm registry access on first use. Upgrade later by explicitly changing the pinned version.
+- **Register `cloudroom-mcp` (or `server.mjs`), never `room-cli` directly:** `room-cli` does not speak MCP.
+- **Transport is stdio only:** do not configure it as an HTTP/SSE MCP server or point an MCP URL at `http://127.0.0.1:39886`.
+- **`command` and `args`:** `command` is a single executable and `args` is an array, not a shell command string. If a GUI client cannot find `npx` on `PATH`, set `command` to the absolute path of `npx` (find it with `which npx`).
+- **Timeout:** if your client supports per-server MCP timeouts, set it higher than the server's 45-second default deadline—for example **60 seconds** (check your client's timeout unit).
+- **Other config formats:** some clients use `servers` or TOML instead of `mcpServers`; use the same executable, arguments, and `env` values in that client's format.
+- **Reload/restart** your client's MCP connections after editing the configuration.
+
+#### Option C: Run from source (development or offline use)
+
+Clone the repository to a stable local path and install dependencies once:
 
 ```bash
 git clone https://github.com/hyein-cbio/cloudroom-mcp.git
 cd cloudroom-mcp
 npm ci
-node server.mjs
 ```
 
-No project configuration is required: the default is Personal (`proj_personal`), with no repository or base branch.
-To override defaults, optionally copy `.env.example` to `.env` and run `node --env-file=.env server.mjs`.
+No build step, global npm install, or background service is required. Register `server.mjs` with `node`:
 
-When launched directly, a stdio server normally waits for input.
-Only MCP JSON-RPC is written to stdout; logs and startup errors go to stderr.
-`npm start` does not automatically load `.env`; use it with an already configured environment.
-
-To allow a GitHub repository while keeping Personal as the default, put this in `.env`:
-
-```dotenv
-CLOUDROOM_ALLOWED_GITHUB_REPOS=owner/repository
+```json
+{
+  "mcpServers": {
+    "room": {
+      "command": "node",
+      "args": ["/absolute/path/to/cloudroom-mcp/server.mjs"]
+    }
+  }
+}
 ```
 
-Or set `CLOUDROOM_GITHUB_REPO=owner/repository` to make that repository the default and automatically allow it.
-No local clone, machine source connection, or project ID lookup is needed. Missing-project registration may require setup in the trusted Cloudroom app; see [Compatibility and prerequisites](#compatibility-and-prerequisites).
+To use a `.env` file instead of an inline `env` object, copy `.env.example` to `.env`, edit it, and pass `--env-file`:
+
+```json
+{
+  "mcpServers": {
+    "room": {
+      "command": "node",
+      "args": [
+        "--env-file=/absolute/path/to/cloudroom-mcp/.env",
+        "/absolute/path/to/cloudroom-mcp/server.mjs"
+      ]
+    }
+  }
+}
+```
+
+- In Pi, replace `npx --yes cloudroom-mcp@0.1.1` with `node /absolute/path/to/cloudroom-mcp/server.mjs` (optionally placing `--env-file=/absolute/path/to/cloudroom-mcp/.env` between `node` and `server.mjs`).
+- `.env` is **not** loaded automatically by `node server.mjs` or `npm start`—you must pass `--env-file` or supply variables through the process environment.
+- If a GUI client cannot find `node` on `PATH`, use the absolute path to `node`.
+
+### Step 4: Verify the MCP server is active
+
+1. **Check tool discovery in your client:**
+   Confirm `room` is connected and exposes all four tools:
+   - `thread_spawn`
+   - `thread_tell`
+   - `thread_get`
+   - `thread_stop`
+
+   In Pi, they appear with the server prefix: `mcp__room__thread_spawn`, `mcp__room__thread_tell`, `mcp__room__thread_get`, and `mcp__room__thread_stop`. Run `pi mcp list` (or `/mcp` inside Pi) to verify connection status and surface any startup errors.
+   Discovering tools does **not** create a Cloud thread or incur usage.
+
+2. **Optional manual startup check:**
+   If your client fails to connect, run the server directly in a terminal to see startup diagnostics:
+
+   ```bash
+   npx --yes cloudroom-mcp@0.1.1
+   ```
+
+   *(Or `node --env-file=.env server.mjs` when running from source.)*
+   - **Healthy startup:** the process stays open and waits silently for MCP JSON-RPC input on stdin (press `Ctrl+C` to exit). Only MCP JSON-RPC is written to stdout; logs and startup errors go to stderr.
+   - **Misconfiguration:** invalid environment variables or a missing/non-executable `room-cli` prints `[cloudroom-mcp] Startup failed: ...` to stderr and exits immediately.
 
 ## Compatibility and prerequisites
 
 - Node.js **22+**; CI tests Node.js 22, 24, and 26 across Linux and macOS. Live Cloudroom validation is separate.
 - Release validation uses **Cloudroom 142.0.0 / room-cli v142**. This is a tested version, not a promise that all earlier or later versions work.
-- The local control server must be running, Cloud must be ready, and the selected provider must be authenticated. Use `room-cli --version` and `room-cli cloud status --json` to inspect your setup.
+- The local control server must be running, Cloud must be ready, and the selected provider must be authenticated. Use `room-cli --version`, `room-cli status --json`, and `room-cli cloud status --json` to inspect your setup.
 - GitHub-backed tasks additionally need Cloudroom GitHub access. Only pushed remote content is available, not uncommitted local files.
 - **Known v142 limitation:** automatic registration of a missing GitHub project may be refused with `caller_proof_required`. This adapter does not forge caller proof. Register the repository yourself in the trusted Cloudroom app first, then retry with the same spawn UUID and inputs after inspecting projects. Existing matching projects avoid the registration endpoint; Personal does not need it.
 - The GitHub registration endpoint is internal and may change; recheck compatibility when updating Cloudroom. Do not use this adapter with an untrusted local control server.
-- The current source defaults to Pi / OpenAI GPT-6.2 Sol / `high`. This model is **not available on every account**. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together for your account. The pinned npm release above predates this change; set those variables explicitly to use the Pi preset with that release.
+- The current source defaults to Pi / OpenAI GPT-6.2 Sol / `high`. This model is **not available on every account**. Set `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL` together for your account. The pinned npm release (`0.1.1`) predates this change; set those variables explicitly to use the Pi preset with that release.
 
 ## Defaults and options
 
+### Execution defaults
+
 | Setting | Default | How to override |
 |---|---|---|
-| machine | `cloud` | Cloud only; Local/native execution is intentionally excluded |
-| base_branch | Omitted | Repository projects only: spawn input or `CLOUDROOM_DEFAULT_BASE_BRANCH`; never sent for Personal |
-| provider (agent harness) | `pi` | Spawn/tell input or `CLOUDROOM_DEFAULT_PROVIDER` |
-| model | `openai/gpt-6.2-sol` | Spawn/tell input or `CLOUDROOM_DEFAULT_MODEL` |
-| reasoning_level | `high` | Spawn/tell input or `CLOUDROOM_DEFAULT_REASONING_LEVEL` |
-| github_repo | Omitted → Personal (`proj_personal` internally) | Optional `CLOUDROOM_GITHUB_REPO`; tool overrides must be allowlisted GitHub `owner/repository` identifiers |
+| `machine` | `cloud` | Cloud only; Local/native execution is intentionally excluded |
+| `base_branch` | Omitted | Repository projects only: spawn input or `CLOUDROOM_DEFAULT_BASE_BRANCH`; never sent for Personal |
+| `provider` (agent harness) | `pi` | Spawn/tell input or `CLOUDROOM_DEFAULT_PROVIDER` |
+| `model` | `openai/gpt-6.2-sol` | Spawn/tell input or `CLOUDROOM_DEFAULT_MODEL` |
+| `reasoning_level` | `high` | Spawn/tell input or `CLOUDROOM_DEFAULT_REASONING_LEVEL` |
+| `github_repo` | Omitted → Personal (`proj_personal` internally) | Optional `CLOUDROOM_GITHUB_REPO`; tool overrides must be allowlisted GitHub `owner/repository` identifiers |
 
-An unset or blank `CLOUDROOM_GITHUB_REPO` selects Personal. The default repository is automatically allowlisted;
-additional repositories use the comma-separated `CLOUDROOM_ALLOWED_GITHUB_REPOS` setting. With neither setting, only Personal is allowed.
+### Environment variables
+
+All environment variables are optional. Pass them via your MCP client's `env` block, `pi mcp add --env`, or `--env-file=.env` (see [.env.example](.env.example)).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CLOUDROOM_GITHUB_REPO` | Unset (Personal) | Default GitHub repository (`owner/repository`); automatically allowlisted |
+| `CLOUDROOM_ALLOWED_GITHUB_REPOS` | Unset | Comma-separated additional allowed GitHub `owner/repository` values (Personal is always allowed) |
+| `CLOUDROOM_CLI_PATH` | `~/.local/bin/room-cli` | Absolute path to the `room-cli` executable |
+| `CLOUDROOM_SERVER_URL` | `http://127.0.0.1:39886` | Loopback HTTP origin of the local Cloudroom control server (no credentials, path, query, or hash) |
+| `CLOUDROOM_DEFAULT_BASE_BRANCH` | Unset | Default remote branch for repository projects (ignored for Personal) |
+| `CLOUDROOM_DEFAULT_PROVIDER` | `pi` | Default Cloudroom provider/agent harness |
+| `CLOUDROOM_DEFAULT_MODEL` | `openai/gpt-6.2-sol` | Default model ID |
+| `CLOUDROOM_DEFAULT_REASONING_LEVEL` | `high` | Default reasoning level |
+| `CLOUDROOM_TIMEOUT_MS` | `45000` | Total operation deadline in ms (`100`–`120000`) |
+| `CLOUDROOM_LOCK_DIR` | `~/.local/state/cloudroom-mcp/locks` | Absolute path to the cross-process lock directory |
+
+### Repository and execution rules
+
+An unset or blank `CLOUDROOM_GITHUB_REPO` selects Personal. The default repository is automatically allowlisted; additional repositories use the comma-separated `CLOUDROOM_ALLOWED_GITHUB_REPOS` setting. With neither setting, only Personal is allowed.
 The get/tell/stop tools verify the Cloud target and the project's current GitHub remote, not its display name or a remembered project ID.
 
 Only `owner/repository` is accepted as repository input. URLs, SSH clone strings, `.git` suffixes, project IDs, project names, and local paths are rejected.
@@ -255,150 +492,16 @@ Inspect the pid, key, and creation time in the error's `lock_path` file.
 Remove that specific file manually **only after confirming the process has exited and checking whether the remote instruction was accepted**.
 Do not blindly empty the directory or delete a live process's lock.
 
-## Add to a coding agent's MCP configuration
+## Troubleshooting
 
-The npm configuration in [Install and run](#install-and-run) is the recommended path.
-The following is the **source-checkout alternative**, useful for development or offline runtime after dependency installation.
-
-### 1. Install the server dependencies
-
-In your local clone of this repository:
-
-```bash
-cd /absolute/path/to/cloudroom-mcp
-npm ci
-node --version
-room-cli --version
-```
-
-Use Node.js 22 or later and keep the repository at a stable path.
-No build, global npm installation, separate background service, or Pi extension package is required.
-The coding agent launches this stdio server as its child process.
-The local Cloudroom control server must still be running, with Cloud/provider authentication ready.
-
-### 2. Register a local stdio MCP server
-
-For clients using the `mcpServers` JSON format, merge this entry into the client's MCP settings:
-
-```json
-{
-  "mcpServers": {
-    "room": {
-      "command": "node",
-      "args": [
-        "/absolute/path/to/cloudroom-mcp/server.mjs"
-      ]
-    }
-  }
-}
-```
-
-Replace the placeholder path with the actual location of `server.mjs`; do not overwrite other servers.
-`command` is one executable, and `args` is an array—not a shell command.
-If a GUI client cannot find `node` on PATH, set `command` to your Node executable's absolute path.
-Register `server.mjs`, **not `room-cli` directly**: the CLI itself does not speak MCP.
-This server uses **stdio**, so do not configure it as an HTTP MCP server or use the Cloudroom control URL as its MCP URL.
-
-Configuration locations and formats differ by agent. For example, some use a `servers` object or TOML instead of `mcpServers`.
-Use the same executable, arguments, and environment with that client's documented format.
-The common example deliberately omits Pi-specific `exposure` and client-specific timeout fields.
-
-### 3. Optionally allow GitHub repositories
-
-The minimal configuration above uses Personal and needs no environment variables.
-To permit a repository while retaining Personal as the default, add an `env` object to the `room` entry with these values:
-
-```json
-{
-  "CLOUDROOM_ALLOWED_GITHUB_REPOS": "owner/repository"
-}
-```
-
-Use comma-separated `owner/repository` values to allow more than one repository.
-Alternatively, set `CLOUDROOM_GITHUB_REPO=owner/repository` to select a default repository and automatically allow it.
-
-If you prefer an .env file, copy `.env.example` to `.env`, edit it, then use this server entry:
-
-```json
-{
-  "command": "node",
-  "args": [
-    "--env-file=/absolute/path/to/cloudroom-mcp/.env",
-    "/absolute/path/to/cloudroom-mcp/server.mjs"
-  ]
-}
-```
-
-An .env file is not loaded unless you pass `--env-file` (or otherwise supply its values to the process).
-Restart/reload the coding agent's MCP connections after editing the configuration.
-If the client supports request timeouts, use more than the server's default 45-second deadline, for example 60 seconds; follow that client's timeout units.
-Confirm that it discovers `thread_spawn`, `thread_tell`, `thread_get`, and `thread_stop`.
-Discovery alone does not create a Cloud task.
-
-## Install and connect in Pi
-
-This is an external MCP server, not a Pi extension/package. Use Pi's built-in MCP support;
-`pi install` is not needed for this repository.
-
-### 1. Register the npm executable
-
-For Personal-only use:
-
-```bash
-pi mcp add room --exposure direct -- npx --yes cloudroom-mcp@0.1.1
-pi mcp list
-pi
-```
-
-`--exposure direct` makes the four tools directly available to the model.
-Pi writes the registration to `~/.pi/agent/mcp.json` and launches the server when needed; do not run a separate copy manually.
-If `room` already exists, `pi mcp add room` replaces that entry, so inspect existing settings before re-registering.
-It does not replace other named servers.
-
-To allow a GitHub repository while keeping Personal as the default, use this registration **instead**:
-
-```bash
-pi mcp add room --exposure direct \
-  --env CLOUDROOM_ALLOWED_GITHUB_REPOS=owner/repository \
-  -- npx --yes cloudroom-mcp@0.1.1
-pi mcp list
-```
-
-To make that repository the default, use `--env CLOUDROOM_GITHUB_REPO=owner/repository` instead.
-`--env` is repeatable for other server settings.
-For the source-checkout alternative, run `npm ci` once and replace `npx --yes cloudroom-mcp@0.1.1` with `node /absolute/path/to/cloudroom-mcp/server.mjs`. In that form, you can pass `--env-file=/absolute/path/to/cloudroom-mcp/.env` after `node` and before the script path.
-
-### 2. Check an existing Pi session
-
-After registering or changing the server outside Pi:
-
-```text
-/reload
-/mcp
-```
-
-Check that `room` is connected and lists all four tools.
-Pi exposes their names as `mcp__room__thread_spawn`, `mcp__room__thread_tell`,
-`mcp__room__thread_get`, and `mcp__room__thread_stop`.
-`pi mcp list` checks all configured servers and prints connection errors; it does not run an agent task.
-
-### 3. Manual or project-local configuration
-
-Alternatively, merge the Pi-specific entry from `mcp.example.json` into `~/.pi/agent/mcp.json`,
-adjust its environment if needed, and run `/reload`. That sample includes Pi's `exposure: "direct"` and a 60-second `timeout`.
-
-For project-local registration, run `pi mcp add room --local ...` from the **coding project's directory**.
-This writes `.pi/mcp.json` there, not in the MCP server's installation directory.
-Pi loads project-local MCP configuration only after the coding project is trusted.
-
-### Troubleshooting
-
-- `npx` or `node` not found: use the relevant executable's absolute path in the registration.
-- `github_registration_requires_approval`: Cloudroom rejected the internal registration POST. Register the repository yourself in the trusted Cloudroom app, inspect projects, and resubmit the same spawn UUID and inputs. Do not bypass caller-proof checks.
-- `room-cli` not found/not executable: set `CLOUDROOM_CLI_PATH` to the actual absolute executable path.
-- Cannot reach Cloudroom: start its local control server and check `CLOUDROOM_SERVER_URL`.
-- `repository_not_allowed`: configure `CLOUDROOM_ALLOWED_GITHUB_REPOS` or `CLOUDROOM_GITHUB_REPO`, then reload.
-- `pi mcp add` is unavailable: check `pi mcp add --help` and use a Pi version with built-in MCP support.
+- **`room-cli` not found or not executable:** Launch the Cloudroom desktop app at least once so it creates `~/.local/bin/room-cli`. If your `room-cli` lives elsewhere, set `CLOUDROOM_CLI_PATH` to its absolute path.
+- **Cannot reach Cloudroom (`http://127.0.0.1:39886`):** Start the Cloudroom desktop app / local control server and verify with `room-cli status --json`. If your local control server uses a different loopback port, set `CLOUDROOM_SERVER_URL`.
+- **Cloud not signed in or not ready:** Run `room-cli cloud sign-in`, confirm in the browser, and check `room-cli cloud status --json`.
+- **Provider or model rejected / unavailable:** Run `room-cli provider list --machine cloud --json` and `room-cli provider models <provider> --machine cloud --json`, authenticate the provider for Cloud (Step 2b), and align `CLOUDROOM_DEFAULT_PROVIDER`, `CLOUDROOM_DEFAULT_MODEL`, and `CLOUDROOM_DEFAULT_REASONING_LEVEL`.
+- **`npx` or `node` not found in GUI clients:** Replace `npx` or `node` in `command` with its absolute path (e.g. from `which npx` or `which node`).
+- **`repository_not_allowed`:** Configure `CLOUDROOM_ALLOWED_GITHUB_REPOS` or `CLOUDROOM_GITHUB_REPO` using `owner/repository` format, then reload/restart your MCP client.
+- **`github_registration_requires_approval`:** Cloudroom rejected the internal registration POST (`caller_proof_required`). Register the repository yourself in the trusted Cloudroom app, inspect projects, and resubmit the same spawn UUID and inputs. Do not bypass caller-proof checks.
+- **`pi mcp add` is unavailable:** Check `pi mcp add --help` and upgrade to a Pi version with built-in MCP support.
 
 ## GitHub sources and non-goals
 
