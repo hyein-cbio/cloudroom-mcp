@@ -11,12 +11,26 @@ export class GatewayError extends Error {
   }
 }
 
+export function safeSlice(text, limit) {
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (end > 0) {
+    const high = text.charCodeAt(end - 1);
+    const low = text.charCodeAt(end);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) end--;
+  }
+  return text.slice(0, end);
+}
+
 export function createCli(config) {
   const env = cliEnvironment(config);
   return function run(args, { signal, mutating = false } = {}) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        reject(new GatewayError('cancelled', 'Request cancelled before CLI launch', { outcome_unknown: false }));
+        const timedOut = signal.reason?.name === 'TimeoutError';
+        reject(new GatewayError(timedOut ? 'timeout' : 'cancelled',
+          timedOut ? 'Request timed out before CLI launch' : 'Request cancelled before CLI launch',
+          { outcome_unknown: false }));
         return;
       }
       const child = spawn(config.cliPath, args, {
@@ -27,7 +41,15 @@ export function createCli(config) {
       const chunks = { stdout: [], stderr: [] };
       const sizes = { stdout: 0, stderr: 0 };
       let launched = Boolean(child.pid);
+      let settled = false;
       let failure;
+      function finish(fn, value) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        fn(value);
+      }
       function terminate(code, message) {
         failure ??= new GatewayError(code, message, {
           outcome_unknown: mutating && launched,
@@ -41,8 +63,12 @@ export function createCli(config) {
           if (error.code !== 'ESRCH') child.kill('SIGKILL');
         }
       }
-      const abort = () => terminate(signal?.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled',
-        'CLI call interrupted; a remote submission may already have happened');
+      const abort = () => {
+        const timedOut = signal?.reason?.name === 'TimeoutError';
+        terminate(timedOut ? 'timeout' : 'cancelled',
+          timedOut ? 'CLI execution timed out; a remote submission may already have happened'
+            : 'CLI call interrupted; a remote submission may already have happened');
+      };
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       const timer = setTimeout(() => terminate('timeout', 'CLI execution timed out'), config.timeoutMs);
@@ -56,24 +82,23 @@ export function createCli(config) {
       }
       child.once('error', error => {
         failure ??= new GatewayError('cli_start_failed', 'Could not execute room-cli: ' + error.message, { outcome_unknown: launched && mutating });
+        if (!launched) finish(reject, failure);
       });
       child.once('close', (code, exitSignal) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        if (failure) { reject(failure); return; }
+        if (failure) { finish(reject, failure); return; }
         const stdout = Buffer.concat(chunks.stdout).toString('utf8');
         const stderr = Buffer.concat(chunks.stderr).toString('utf8');
         if (code !== 0) {
-          reject(new GatewayError('cli_failed', stderr.slice(0, 8_000) || 'room-cli exited unsuccessfully', {
+          finish(reject, new GatewayError('cli_failed', safeSlice(stderr, 8_000) || 'room-cli exited unsuccessfully', {
             exit_code: code, signal: exitSignal, stderr_truncated: stderr.length > 8_000,
             // A failed transport can conceal a successful remote mutation. Never retry writes automatically.
             outcome_unknown: mutating,
           }));
           return;
         }
-        try { resolve(JSON.parse(stdout)); }
+        try { finish(resolve, JSON.parse(stdout)); }
         catch {
-          reject(new GatewayError('invalid_cli_json', 'room-cli did not return valid JSON', { outcome_unknown: mutating }));
+          finish(reject, new GatewayError('invalid_cli_json', 'room-cli did not return valid JSON', { outcome_unknown: mutating }));
         }
       });
     });

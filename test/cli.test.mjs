@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { createCli } from '../src/cli.mjs';
+import { createCli, safeSlice } from '../src/cli.mjs';
 import { tempConfig } from './helpers.mjs';
 
 const fixture = fileURLToPath(new URL('./fixtures/room-cli.mjs', import.meta.url));
@@ -73,6 +73,15 @@ test('timeouts and cancellation terminate only the CLI and flag ambiguous writes
     error.code === 'cancelled' && error.details.outcome_unknown === true);
   await assert.rejects(run(['test_echo'], { signal: AbortSignal.abort() }), error =>
     error.code === 'cancelled' && error.details.outcome_unknown === false);
+  await assert.rejects(run(['test_echo'], { signal: AbortSignal.abort(new DOMException('timed out', 'TimeoutError')) }), error =>
+    error.code === 'timeout' && error.details.outcome_unknown === false);
+});
+
+test('safeSlice preserves UTF-16 surrogate pairs across truncation boundaries', () => {
+  assert.equal(safeSlice('a😀b', 2), 'a');
+  assert.equal(safeSlice('a😀b', 3), 'a😀');
+  assert.equal(safeSlice('😀', 1), '');
+  assert.equal(safeSlice('plain', 10), 'plain');
 });
 
 test('missing executable is a start failure, not a successful/unknown remote submission', async t => {
